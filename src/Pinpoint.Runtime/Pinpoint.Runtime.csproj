@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>$(PinpointTargetFramework)</TargetFramework>
+    <!-- LibraryImport's generated code. -->
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Pinpoint.StartupHook" />
+    <InternalsVisibleTo Include="Pinpoint.Tests" />
+  </ItemGroup>
+</Project>
