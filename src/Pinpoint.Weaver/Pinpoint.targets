@@ -1,0 +1,41 @@
+<Project>
+  <!--
+    Imported into every project of a build by setting CustomAfterMicrosoftCommonTargets to this file,
+    from the environment or with -p. Weaves each compiled assembly in the intermediate directory,
+    before it is copied anywhere.
+  -->
+  <PropertyGroup>
+    <PinpointWeave Condition="'$(PinpointWeave)' == '' and '$(DesignTimeBuild)' != 'true' and '$(Language)' == 'C#'">true</PinpointWeave>
+    <PinpointExclude Condition="'$(PinpointExclude)' == ''">$(PINPOINT_EXCLUDE)</PinpointExclude>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="'$(PinpointWeave)' == 'true'">
+    <!-- Part of the compiler's inputs, so turning weaving on or off, or changing what it covers, recompiles. -->
+    <DefineConstants>$(DefineConstants);PINPOINT;PINPOINT_X$([MSBuild]::StableStringHash('$(PinpointExclude)|$(PINPOINT_CONFIG)').ToString('X8'))</DefineConstants>
+    <_PinpointConfig>$(PINPOINT_CONFIG)</_PinpointConfig>
+    <_PinpointConfig Condition="'$(_PinpointConfig)' == ''">$([MSBuild]::GetPathOfFileAbove('pinpoint.json', '$(MSBuildProjectDirectory)'))</_PinpointConfig>
+  </PropertyGroup>
+
+  <ItemGroup Condition="'$(PinpointWeave)' == 'true'">
+    <CustomAdditionalCompileInputs Include="$(MSBuildThisFileDirectory)Pinpoint.Weaver.dll;$(_PinpointConfig)" />
+  </ItemGroup>
+
+  <!-- Puts the runtime in the output and in deps.json, so a woven app also starts without the startup hook. -->
+  <ItemGroup Condition="'$(PinpointWeave)' == 'true' and '$(TargetFrameworkIdentifier)' == '.NETCoreApp' and $([MSBuild]::VersionGreaterThanOrEquals('$(TargetFrameworkVersion)', '8.0'))">
+    <Reference Include="Pinpoint.Runtime">
+      <HintPath>$(MSBuildThisFileDirectory)Pinpoint.Runtime.dll</HintPath>
+      <Private>true</Private>
+    </Reference>
+  </ItemGroup>
+
+  <UsingTask TaskName="Pinpoint.Weaver.WeaveTask" AssemblyFile="$(MSBuildThisFileDirectory)Pinpoint.Weaver.dll" />
+
+  <Target Name="PinpointWeave" AfterTargets="CoreCompile" Condition="'$(PinpointWeave)' == 'true'">
+    <WeaveTask
+      Assembly="@(IntermediateAssembly->'%(FullPath)')"
+      References="@(ReferencePath)"
+      ProjectDirectory="$(MSBuildProjectDirectory)"
+      ConfigFile="$(PINPOINT_CONFIG)"
+      Exclude="$(PinpointExclude)" />
+  </Target>
+</Project>

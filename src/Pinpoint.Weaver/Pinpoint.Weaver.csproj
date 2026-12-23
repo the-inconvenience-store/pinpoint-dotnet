@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>$(PinpointTargetFramework)</TargetFramework>
+    <!-- MSBuild loads the task from a directory, so what it needs has to be there. -->
+    <CopyLocalLockFileAssemblies>true</CopyLocalLockFileAssemblies>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Mono.Cecil" Version="0.11.6" />
+    <PackageReference Include="Microsoft.Build.Utilities.Core" Version="17.11.48" ExcludeAssets="runtime" PrivateAssets="all" />
+    <Compile Include="../Pinpoint.Runtime/ProjectFile.cs" Link="ProjectFile.cs" />
+    <None Include="Pinpoint.targets" CopyToOutputDirectory="PreserveNewest" />
+    <InternalsVisibleTo Include="Pinpoint.Tests" />
+  </ItemGroup>
+</Project>
