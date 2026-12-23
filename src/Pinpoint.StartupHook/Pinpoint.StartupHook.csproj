@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>$(PinpointTargetFramework)</TargetFramework>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- For HttpContext's types only: the code that uses them runs when a request arrives, in processes that have them. -->
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <ProjectReference Include="../Pinpoint.Runtime/Pinpoint.Runtime.csproj" />
+  </ItemGroup>
+</Project>
