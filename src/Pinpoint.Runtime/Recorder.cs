@@ -17,13 +17,21 @@ sealed partial class Recorder
     /// <summary>A response still open after this long (a stream) no longer holds its trace back.</summary>
     const double HoldMs = 10_000;
     /// <summary>
-    /// A background trace this old, in which every unfinished call has been suspended at an await for
-    /// <see cref="IdleMs"/>, is written as it is. Otherwise a loop that sleeps between rounds would
-    /// keep one trace open for good.
+    /// A background trace this old, in which nothing has started or finished for <see cref="IdleMs"/>, is
+    /// written as it is. Otherwise a loop that waits between rounds would keep one trace open for good.
+    /// The rounds after that are traces of their own.
     /// </summary>
     const double TraceMaxMs = 5000;
     const double IdleMs = 1000;
-    /// <summary>The same for a request, or a loop that never sleeps for <see cref="IdleMs"/>.</summary>
+    /// <summary>
+    /// The same wait while a call is on a thread's stack: it is more likely to be held up by something
+    /// slow (a connection, a query) than to be waiting for work.
+    /// </summary>
+    const double BlockedMs = 5000;
+    /// <summary>
+    /// The same for a request or a test, which end by themselves and are worth waiting for, and for a
+    /// loop that never waits as long as <see cref="IdleMs"/>.
+    /// </summary>
     const double TraceLimitMs = 60_000;
 
     [ThreadStatic] static ThreadState? threadState;
@@ -46,6 +54,8 @@ sealed partial class Recorder
     readonly TraceStats stats;
     readonly long capacity;
     readonly long mask;
+    /// <summary>How many calls after its root a trace is written early, to leave the writer time before its slots are reused.</summary>
+    readonly long limit;
     readonly Slot[] slots;
     readonly long loaded = Clock.Now;
     readonly ConcurrentDictionary<long, Trace> open = new();
@@ -61,6 +71,7 @@ sealed partial class Recorder
         this.stats = stats;
         capacity = 1L << config.CapBits;
         mask = capacity - 1;
+        limit = capacity / 4 * 3;
         slots = new Slot[capacity];
         rules = new RuleSource(config.Out, config.App);
         StartWriter();
@@ -71,6 +82,7 @@ sealed partial class Recorder
         var thread = threadState ??= new ThreadState();
         var scope = Context.Value;
         var id = Open(site, args, 0, flags, thread, scope, out var trace, out var isRoot);
+        if (id == 0) return;
         frame.Id = id;
         frame.Trace = trace;
         frame.PrevCall = thread.Call;
@@ -97,11 +109,11 @@ sealed partial class Recorder
         Finish(frame.Id, frame.Trace!);
     }
 
-    public Scope EnterAsync(int site, object?[] args, int flags)
+    public Scope? EnterAsync(int site, object?[] args, int flags)
     {
         var scope = Context.Value;
         var id = Open(site, args, Async, flags, threadState ??= new ThreadState(), scope, out var trace, out _);
-        return new Scope(id, trace, scope?.Request);
+        return id == 0 ? null : new Scope(id, trace, scope?.Request);
     }
 
     public void Resume(Scope call, ref Frame frame)
@@ -167,8 +179,11 @@ sealed partial class Recorder
         if (trace.Leave()) Enqueue(trace);
     }
 
-    /// <summary>Records a new call under whatever called it, or as the root of a new trace.</summary>
-    long Open(int site, object?[] args, int slotFlags, int flags, ThreadState thread, Scope? scope, out Trace trace, out bool isRoot)
+    /// <summary>
+    /// Records a new call under whatever called it, or as the root of a new trace. Returns 0 when it is
+    /// not to be recorded.
+    /// </summary>
+    long Open(int site, object?[] args, int slotFlags, int flags, ThreadState thread, Scope? scope, out Trace? trace, out bool isRoot)
     {
         long parent = 0;
         Trace? joined = null;
@@ -182,9 +197,15 @@ sealed partial class Recorder
             parent = scope.Call;
             joined = scope.Trace;
         }
-        // Work that outlives the trace it was set up in (a timer, a queue consumer) is new work.
-        if (joined is not null && (Volatile.Read(ref seq) - joined.Root >= capacity || !joined.TryJoin()))
+        if (joined is not null && !Join(joined))
         {
+            if (joined.Outgrown && ReferenceEquals(joined, thread.Trace))
+            {
+                trace = null;
+                isRoot = false;
+                return 0;
+            }
+            // Work that outlives the trace it was set up in (a timer, a queue consumer) is new work.
             joined = null;
             Interlocked.Increment(ref stats.Late);
         }
@@ -200,10 +221,17 @@ sealed partial class Recorder
         {
             parent = 0;
             joined = OpenTrace(id, null);
+            joined.IsTest = (flags & Tracer.FlagTest) != 0;
         }
         trace = joined;
         Fill(id, parent, site, args, slotFlags, trace);
         return id;
+    }
+
+    bool Join(Trace trace)
+    {
+        if (Volatile.Read(ref seq) - trace.Root >= limit) Outgrow(trace);
+        return trace.TryJoin();
     }
 
     /// <summary>A new trace with one running call: its root.</summary>
@@ -231,6 +259,7 @@ sealed partial class Recorder
         slot.End = 0;
         slot.Start = trace.LastActivity = Clock.Now;
         slot.PrevInTrace = -1;
+        trace.Count++;
         // A parent is linked before its children can be, so walking back from the tail meets every
         // call after all the calls under it.
         Volatile.Write(ref slot.PrevInTrace, Interlocked.Exchange(ref trace.Tail, id));

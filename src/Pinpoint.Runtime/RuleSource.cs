@@ -12,6 +12,7 @@ sealed class RuleSource(string output, string? app)
 {
     static readonly JsonSerializerOptions Indented = new() { WriteIndented = true, Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
 
+    readonly object gate = new();
     readonly string path = $"{output}.control.json";
     DateTime seen;
     JsonArray rules = [];
@@ -19,6 +20,11 @@ sealed class RuleSource(string output, string? app)
 
     /// <summary>The first rule that matches, which is counted as used, or whether this app is paused.</summary>
     public (DetailRule? Rule, bool Paused) For(Inbound? inbound, Func<string, bool> calls)
+    {
+        lock (gate) return Next(inbound, calls);
+    }
+
+    (DetailRule? Rule, bool Paused) Next(Inbound? inbound, Func<string, bool> calls)
     {
         // A file that does not exist has a fixed time in 1601.
         var written = File.GetLastWriteTimeUtc(path);

@@ -11,13 +11,13 @@ static partial class Output
     static bool complained;
 
     /// <summary>
-    /// Appends one line. FileMode.Append writes at the length the file had when it was opened, so two
+    /// Appends whole lines. FileMode.Append writes at the length the file had when it was opened, so two
     /// processes would overwrite each other's lines; O_APPEND writes at the end as it is.
     /// The file is opened each time because <c>pinpoint clear</c> replaces it.
     /// </summary>
-    public static void Append(string path, string line)
+    public static void Append(string path, string lines)
     {
-        var bytes = Encoding.UTF8.GetBytes(line + "\n");
+        var bytes = Encoding.UTF8.GetBytes(lines);
         if (OperatingSystem.IsWindows()) AppendShared(path, bytes);
         else AppendUnix(path, bytes);
     }

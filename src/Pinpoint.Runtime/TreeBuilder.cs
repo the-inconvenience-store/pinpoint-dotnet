@@ -13,6 +13,13 @@ sealed class TreeBuilder(Slot[] slots, long mask, Site[] table, Trace trace, dou
     /// <summary>How many methods are named for the calls inside a kept call's quick calls.</summary>
     const int InsideMax = 5;
 
+    /// <summary>
+    /// Characters of full previews one trace holds; the calls visited after that keep only their short
+    /// ones. A trace of tens of thousands of kept calls would otherwise take seconds to write, in
+    /// which a busy app overwrites the traces waiting behind it.
+    /// </summary>
+    const int MaxFullChars = 8_000_000;
+
     /// <summary>Consecutive hidden calls with the same parent and method, from its newest to its oldest.</summary>
     [StructLayout(LayoutKind.Auto)]
     readonly record struct Run(long Parent, int Site, int Calls, long Ticks, long Oldest, long Newest);
@@ -24,6 +31,7 @@ sealed class TreeBuilder(Slot[] slots, long mask, Site[] table, Trace trace, dou
     readonly Dictionary<long, List<Edge>> edges = trace.Edges();
     readonly long now = Clock.Now;
     Run run;
+    int fullChars;
 
     public Node Root => nodes[trace.Root];
     public int Kept => nodes.Count;
@@ -31,16 +39,25 @@ sealed class TreeBuilder(Slot[] slots, long mask, Site[] table, Trace trace, dou
     public double Last { get; private set; }
     public int CutBodies { get; private set; }
 
-    ref Slot At(long id) => ref slots[id & mask];
+    static InvalidDataException Overwritten() => new("the trace's calls were overwritten while it was being written");
+
+    /// <summary>A call of this trace. The app goes on calling, and may reuse its slot while the trace is written.</summary>
+    ref Slot At(long id)
+    {
+        ref var slot = ref slots[id & mask];
+        if (id == 0 || slot.Id != id) throw Overwritten();
+        return ref slot;
+    }
 
     /// <summary>
     /// One walk over the calls, newest to oldest. When a call is visited everything under it has been,
     /// so whether anything below it is kept is on its flags and its hidden calls are counted.
+    /// Throws InvalidDataException when the ring has wrapped into the trace.
     /// </summary>
     public void Build(List<long> ids)
     {
         trace.StartTicks = At(trace.Root).Start;
-        foreach (var call in edges.Keys) if (At(call).Id == call) At(call).Flags |= HasEdge;
+        foreach (var call in edges.Keys) At(call).Flags |= HasEdge;
         foreach (var id in ids)
         {
             // The open run is this call's own children: count them on it before its flags are read.
@@ -54,7 +71,7 @@ sealed class TreeBuilder(Slot[] slots, long mask, Site[] table, Trace trace, dou
             }
         }
         // Newest first, so linking them in reverse puts children in call order.
-        for (var i = order.Count - 1; i >= 0; i--) if (order[i] != trace.Root) nodes[At(order[i]).Parent].Children.Add(nodes[order[i]]);
+        for (var i = order.Count - 1; i >= 0; i--) if (order[i] != trace.Root) (nodes.GetValueOrDefault(At(order[i]).Parent) ?? throw Overwritten()).Children.Add(nodes[order[i]]);
         AttachRuns();
         Measure();
     }
@@ -94,10 +111,11 @@ sealed class TreeBuilder(Slot[] slots, long mask, Site[] table, Trace trace, dou
             HiddenCalls = slot.Hidden,
             Edges = edges.GetValueOrDefault(id),
         };
-        // Under a detail rule everything is opened, long-lived objects included.
-        var from = openAll ? 0 : trace.Root;
-        if (Preview.Full(slot.Args, from) is var args && !args.Equals(node.Args, StringComparison.Ordinal)) node.FullArgs = args;
-        if (Preview.Full(slot.Value, from) is var value && !value.Equals(node.Out, StringComparison.Ordinal)) node.FullOut = value;
+        if (openAll || fullChars < MaxFullChars)
+        {
+            node.FullArgs = Fuller(slot.Args, node.Args);
+            node.FullOut = Fuller(slot.Value, node.Out);
+        }
         if (id != trace.Root)
         {
             ref var parent = ref At(slot.Parent);
@@ -107,6 +125,15 @@ sealed class TreeBuilder(Slot[] slots, long mask, Site[] table, Trace trace, dou
         }
         nodes[id] = node;
         order.Add(id);
+    }
+
+    /// <summary>The full preview of a value, when it says more than the short one.</summary>
+    string? Fuller(object? value, string brief)
+    {
+        // Under a detail rule everything is opened, long-lived objects included.
+        var text = Preview.Full(value, openAll ? 0 : trace.Root);
+        fullChars += text.Length;
+        return text.Equals(brief, StringComparison.Ordinal) ? null : text;
     }
 
     /// <summary>Puts runs of hidden calls on the kept call they were made from, merged by method.</summary>

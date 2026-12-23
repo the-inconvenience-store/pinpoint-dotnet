@@ -11,6 +11,7 @@ sealed class Trace(long root, Inbound? inbound)
     public readonly Inbound? Inbound = inbound;
     public int? Status;
     public bool Startup;
+    public bool IsTest;
     /// <summary>When the root call started: what every time in the written trace counts from.</summary>
     public long StartTicks;
     /// <summary>When something last started or finished here. Only read to tell how long nothing has.</summary>
@@ -19,6 +20,13 @@ sealed class Trace(long root, Inbound? inbound)
     public long Tail;
     /// <summary>When the last running call finished.</summary>
     public long QuietAt;
+    /// <summary>
+    /// The trace was written early because the ring was about to reuse its slots. What its calls still on
+    /// a stack go on to call is not recorded; it is not new work and there is nothing to attach it to.
+    /// </summary>
+    public volatile bool Outgrown;
+    /// <summary>About how many calls it has: threads may miss each other's additions. Only decides where it is written.</summary>
+    public int Count;
     /// <summary>1 while the writer has this trace in its queue.</summary>
     public int Queued;
     long pending;
