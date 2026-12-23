@@ -1,36 +1,117 @@
 # pinpoint-dotnet
 
-Zero-code-change execution tracer for .NET 10, emitting the flat JSONL trace format consumed by [Pinpoint](https://github.com/multipletwigs/pinpoint) (`usepinpoint` CLI and browser viewer).
+Records what a .NET app does, call by call, with no change to its source or project files, in the trace format of [Pinpoint](https://github.com/multipletwigs/pinpoint). The `usepinpoint` CLI and viewer read the result as they read a Node.js or Go trace.
 
-Designed for tracing .NET services and xUnit test runs without forking Pinpoint or modifying application source or project files.
+```sh
+git clone https://github.com/the-inconvenience-store/pinpoint-dotnet
+export PATH="$PWD/pinpoint-dotnet:$PATH"
 
-## Pinpoint Trace Contract
+cd your-app
+pinpoint-dotnet dotnet run        # or: pinpoint-dotnet dotnet test
+npx usepinpoint list
+npx usepinpoint show
+```
 
-Pinpoint has no daemon or database — the CLI (`pinpoint list/show/call/find/top/diff`) and browser viewer (`pinpoint view`) read three flat files on disk:
+```
+Shop  POST /orders → 409  6/7 calls
+  #1–#2 request › #2 MapPost("/orders")→(Order{Customer:"Bob", Lines:Array(1)}, Checkout{catalog:Catalog{…}, pr…)
+    #3 Checkout.PlaceAsync samples/Shop/Checkout.cs:15(Order{Customer:"Bob", Lines:Array(1)}, CancellationToken{…}) ✗ OutOfStockException: poster is out of stock
+      #4 Select→ :17(OrderLine{Sku:"poster", Quantity:2})
+        #5 Checkout.QuoteAsync :8(OrderLine{Sku:"poster", Quantity:2}, CancellationToken{…}) ✗ from #6
+          #6 Checkout.ReserveAsync :22(OrderLine{Sku:"poster", Quantity:2}) ✗ OutOfStockException: poster is out of stock
+            Catalog.CountAsync samples/Shop/Catalog.cs:12 ×1 ("poster")
+```
 
-- `traces.jsonl` — one `TraceRecord` JSON object per line:
-  - Top-level fields: `wall` (ISO timestamp), `app`, `startup`, `inbound` (`{ method, url }`), `status`, `calls`, `kept`, `ms`, `cut`, `name`, `detail`, and `tree` (`TraceNode`).
-  - `TraceNode`: `fn` (`{ file, line, name }`), `t` (ms offset from root), `dur` (ms), `async`, `args`, `ret`, `err`, `full` (`{ args?, out? }`), `late`, `open`, `edges` (outgoing HTTP calls with `kind`, `method`, `url`, `t0`, `tHeaders`, `tEnd`, `status`, `error`, `rpc`, `reqBody`, `resBody`), `children`, `hidden` (collapsed quick calls with first/last samples), `hiddenCalls`, `hiddenInside`.
-  - Spine-keep pruning: calls that threw, made I/O, took >= 5 ms, or remain open are written in full; quick calls are counted and sampled on their nearest kept ancestor.
-- `traces.jsonl.meta.json` — `{ stats, sites }`: recorder stats and the table of instrumented `Site` entries (`{ file, line, name }`).
-- `traces.jsonl.control.json` — `{ rules, paused }`: polled by file mtime for live `pinpoint detail` (full/min-ms/fn/url rules) and `pinpoint pause` / `pinpoint resume`.
+Needs the .NET 10 SDK to build and Node.js for the CLI. Traces hold whatever the app handled, secrets included: keep them out of version control.
 
-## Planned Architecture
+## How it works
 
-Target runtime: **.NET 10** (`net10.0`, ASP.NET Core / Kestrel, xUnit).
+| Part | What it does |
+| --- | --- |
+| `Pinpoint.Weaver` | An MSBuild task that runs after the compiler and rewrites the assembly in `obj/` with Mono.Cecil. Each method reports its arguments, its result or exception, and its end. |
+| `Pinpoint.StartupHook` | Loaded before `Main` through `DOTNET_STARTUP_HOOKS`. Turns recording on and listens to the framework's `DiagnosticListener`s for incoming requests, `HttpClient` calls and SQL commands. |
+| `Pinpoint.Runtime` | Keeps calls in a ring of 2^20 slots, follows them across `await` and threads, and writes `traces.jsonl`, `traces.jsonl.meta.json` and reads `traces.jsonl.control.json`. |
 
-1. **`Pinpoint.Runtime`**
-   - Fixed-size ring buffer of call slots and `AsyncLocal<ulong>` call-stack propagation across `async/await` and thread-pool hops.
-   - Spine-keep pruning, side-effect-free value previewer (backing fields only — never invokes property getters to avoid triggering lazy ORM loads), and thread-safe JSONL + `.meta.json` emission.
-   - Live `.control.json` mtime polling for `detail` rules and `pause`/`resume`.
-2. **`Pinpoint.StartupHook`**
-   - Loaded before `Main()` via `DOTNET_STARTUP_HOOKS` with zero `.csproj` or source edits.
-   - Subscribes to `DiagnosticListener` for ASP.NET Core inbound requests (`Microsoft.AspNetCore.Hosting.HttpRequestIn.Start/Stop`) and outgoing `HttpClient` calls (`HttpHandlerDiagnosticListener`), with optional 64 KB request/response body teeing and SQL edge hooks (`Microsoft.Data.SqlClient`).
-3. **`Pinpoint.Weaver`**
-   - Post-`CoreCompile` Mono.Cecil IL weaver injected via `CustomAfterMicrosoftCommonTargets` (avoids `TreatWarningsAsErrors` and requires no `.csproj` edits).
-   - Reads Portable PDBs for exact `file:line`, weaves sync methods and `async` (`[AsyncStateMachine]`) methods cleanly, skips generated assemblies/files (e.g. ORM-generated data assemblies), and safely handles `ref struct`/`Span<T>` parameters.
+A woven app started without the startup hook records nothing and behaves as before.
 
-## Roadmap
+### Without the launcher
 
-- **MVP**: `Pinpoint.Runtime` + `Pinpoint.StartupHook` (ASP.NET Core inbound + `HttpClient` URL/status/timing) + `Pinpoint.Weaver` (sync + `async Task`/`Task<T>`), wired into `dotnet test` and Dockerized ASP.NET Core services writing to a bind-mounted `.pinpoint/traces.jsonl`.
-- **Full parity**: `ValueTask`/generics/closures/ref-struct coverage, 64 KB gzip/br HTTP body teeing (including RestSharp), live `.control.json` support, safe multi-container `.jsonl` appends, background/hosted-service traces, and SQL query edges.
+`pinpoint-dotnet` builds this repository once (`build.sh`, into `artifacts/pinpoint`) and sets two variables. Where a script does not fit, set them yourself:
+
+```sh
+# when building
+export CustomAfterMicrosoftCommonTargets=/path/to/artifacts/pinpoint/Pinpoint.targets
+# when running
+export DOTNET_STARTUP_HOOKS=/path/to/artifacts/pinpoint/Pinpoint.StartupHook.dll
+```
+
+In a container, mount or copy `artifacts/pinpoint`, set `DOTNET_STARTUP_HOOKS` to its path there, and point `PINPOINT_OUT` at a bind-mounted directory:
+
+```sh
+docker run -v "$PWD/artifacts/pinpoint:/pinpoint:ro" -v "$PWD/.pinpoint:/traces" \
+  -e DOTNET_STARTUP_HOOKS=/pinpoint/Pinpoint.StartupHook.dll -e PINPOINT_OUT=/traces/traces.jsonl your-woven-image
+```
+
+Several processes and containers on one kernel can append to the same file.
+
+## Settings
+
+The nearest `pinpoint.json`, at or above the project directory when building and the working directory when running. It is the file the Pinpoint CLI uses (`root`, `out`, `apps`). A process belongs to the app in `apps` that has its assembly's name, else to the one whose project directory it runs in; with `apps` set, any other process is not recorded.
+
+| Variable | Meaning |
+| --- | --- |
+| `PINPOINT_CONFIG` | A `pinpoint.json` to use instead of the nearest, for a repository that should not hold one. |
+| `PINPOINT_OUT` | The trace file. |
+| `PINPOINT_APP` | The app name in traces. Default: the assembly name; for a test host, the test project's. |
+| `PINPOINT_EXCLUDE` | When building: source files not to record, as patterns separated by `;` (`src/Data/**;*Dto.cs`). |
+| `PINPOINT_BODIES` | `0` leaves out the bodies of outgoing requests. |
+
+With no `pinpoint.json`, code anywhere in the repository is recorded, and the launcher writes `traces.jsonl` where it is run. A test host runs in its output directory, so without the launcher or a `pinpoint.json` set `PINPOINT_OUT`.
+
+`pinpoint detail`, `pause` and `resume` work on the running app, without a restart.
+
+## What is recorded
+
+- **Methods**: sync and async (`Task`, `ValueTask`, `async void`, custom builders), generic methods, local functions and lambdas. A method is `Type.Method`; a lambda is named after what it is given to, as in `Select→` or `MapGet("/orders")→`.
+- **Requests**: everything done for one ASP.NET Core request is one trace, under a `request` line.
+- **Tests**: every xUnit, NUnit, MSTest or TUnit test is a trace of its own.
+- **Startup and background work**: calls with no caller while the process starts are one `[startup]` trace. After that each timer tick, queue job or loop round is its own.
+- **Outgoing calls**: `HttpClient` with up to 64 KB of each body (gzip, deflate and brotli decoded), and `Microsoft.Data.SqlClient` / `System.Data.SqlClient` commands. The format has no SQL kind, so a command has the method `SQL`, the server and database as its URL and the statement and its parameters as its request body.
+
+Values are described by reading fields. Property getters, `ToString` and LINQ queries of the app are never run, so an entity with lazy loading shows what is loaded.
+
+As in Pinpoint, a call is written in full when it or a call under it threw, sent a request, took 5 ms or had not finished. The rest are counted.
+
+## What is not
+
+- Constructors, property and event accessors, iterators (`yield`), finalizers and generated code (`obj/`, `*.g.cs`, `*.Designer.cs`, files marked `<auto-generated>`). Calls made inside them are recorded under whatever called them.
+- `Main` and `BackgroundService.ExecuteAsync`, which last as long as the process. What they call is recorded.
+- Libraries, unless they are built from source with the weaver on.
+- `Span<T>`, other ref structs and pointers appear by type, not by value. `out` parameters appear as `<out>`.
+- C# projects with portable symbols only (the SDK's default). Other projects build unchanged.
+
+Limits worth knowing:
+
+- Listening for requests makes ASP.NET Core and `HttpClient` create an `Activity` for each, so outgoing requests carry a `traceparent` header even where nothing else had turned that on.
+- A background trace older than five seconds in which nothing happens for a second (five, if a thread is blocked in it) is written with its unfinished calls marked `[still running]`; what happens later is a new trace. Requests and tests get a minute.
+- A trace that reaches three quarters of a million calls, or that long after its start in a busy process, is written as it stands. What it goes on to call is not recorded.
+- A process making millions of calls a second can reuse a trace's slots before it is written. That trace is lost, and counted as `overwritten` in `traces.jsonl.meta.json`.
+- The full values in one trace stop at about 8 million characters. Calls after that keep the short form.
+- A recorded call costs a few hundred nanoseconds. Async calls cost about a microsecond.
+
+The hook and runtime are built for `net8.0`: `DOTNET_STARTUP_HOOKS` reaches every .NET process started from the shell, and a hook built for `net10.0` would stop the older ones from starting. .NET 7 and earlier processes cannot start with it.
+
+## Development
+
+```sh
+dotnet build                         # analyzers on, warnings are errors
+dotnet test tests/Pinpoint.Tests     # weaves tests/Pinpoint.Fixtures and compares it with the original
+./build.sh                           # artifacts/pinpoint, what the launcher uses
+```
+
+`samples/Shop` is a small web app to try it on:
+
+```sh
+ASPNETCORE_URLS=http://127.0.0.1:5080 ./pinpoint-dotnet dotnet run --project samples/Shop
+curl 'http://127.0.0.1:5080/orders/mug/quote?quantity=9'
+```
