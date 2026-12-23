@@ -11,6 +11,9 @@ trim_trailing_whitespace = true
 [*.cs]
 indent_size = 4
 
-# xUnit only runs public classes and methods, and a test's name is its documentation.
 [**/*Tests/**.cs]
+# xUnit only runs public classes, with public fixtures, and a test's name is its documentation.
 dotnet_diagnostic.CS1591.severity = none
+dotnet_diagnostic.CA1515.severity = none
+# Contradicts xUnit1030: a test has to continue in xUnit's own synchronization context.
+dotnet_diagnostic.CA2007.severity = none

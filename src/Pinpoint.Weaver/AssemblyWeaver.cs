@@ -46,7 +46,9 @@ sealed class AssemblyWeaver
     public static string Weave(string path, IEnumerable<string> references, SourceScope scope)
     {
         var symbols = Path.ChangeExtension(path, ".pdb");
-        var woven = path + ".pinpoint";
+        // Under its own name in another directory: the assembly records what its symbols file is called.
+        var directory = Directory.CreateDirectory(Path.Combine(Path.GetDirectoryName(path)!, "pinpoint")).FullName;
+        var woven = Path.Combine(directory, Path.GetFileName(path));
         var wovenSymbols = Path.ChangeExtension(woven, ".pdb");
         string result;
         bool separate;

@@ -60,12 +60,19 @@ sealed class Names
         if (taker?.Operand is MethodReference called)
         {
             var callee = taker.OpCode.Code == Code.Newobj ? called.DeclaringType.Name : called.Name;
+            // Called on the spot: what it is given to is itself.
+            if (callee is "Invoke" && called.DeclaringType.FullName.Equals(((MethodReference)created.Operand).DeclaringType.FullName, StringComparison.Ordinal)) return null;
             // A property that is set is what the lambda is assigned to.
             if (callee.StartsWith("set_", StringComparison.Ordinal)) return callee[4..];
             if (callee.StartsWith('<')) callee = callee.Split('>')[0].TrimStart('<');
             return $"{callee.Split('`')[0]}{Literal(use.At)}→";
         }
-        if (taker?.Operand is FieldReference field && !field.Name.StartsWith('<')) return field.Name;
+        if (taker?.Operand is FieldReference field)
+        {
+            if (!field.Name.StartsWith('<')) return field.Name;
+            // A local kept over an await: "<greet>5__1".
+            if (field.Name.IndexOf(">5__", StringComparison.Ordinal) is > 1 and var end) return field.Name[1..end];
+        }
         if (taker is not null && Il.Variable(taker, use.In.Body) is { } variable && use.In.DebugInformation.TryGetName(variable, out var name)) return name;
         return null;
     }

@@ -8,4 +8,8 @@
     <Project Path="src/Pinpoint.StartupHook/Pinpoint.StartupHook.csproj" />
     <Project Path="src/Pinpoint.Weaver/Pinpoint.Weaver.csproj" />
   </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Pinpoint.Fixtures/Pinpoint.Fixtures.csproj" />
+    <Project Path="tests/Pinpoint.Tests/Pinpoint.Tests.csproj" />
+  </Folder>
 </Solution>
