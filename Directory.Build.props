@@ -1,0 +1,27 @@
+<Project>
+  <PropertyGroup>
+    <!--
+      Built for net8.0 so that a .NET 8 or 9 process that inherits DOTNET_STARTUP_HOOKS can load the
+      hook too: a hook built for net10.0 aborts every older process at startup.
+    -->
+    <PinpointTargetFramework>net8.0</PinpointTargetFramework>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <EnableNETAnalyzers>true</EnableNETAnalyzers>
+    <AnalysisLevel>latest-all</AnalysisLevel>
+    <EnforceCodeStyleInBuild>true</EnforceCodeStyleInBuild>
+    <!-- IDE0005 (unused usings) is only reported in a build that reads documentation comments. -->
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <CheckEolTargetFramework>false</CheckEolTargetFramework>
+    <Version>0.1.0</Version>
+    <!-- Woven assemblies hold this version in their reference; keep it fixed across releases. -->
+    <AssemblyVersion>1.0.0.0</AssemblyVersion>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Meziantou.Analyzer" Version="2.*" PrivateAssets="all" />
+    <PackageReference Include="Roslynator.Analyzers" Version="4.*" PrivateAssets="all" />
+  </ItemGroup>
+</Project>
