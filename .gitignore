@@ -1,0 +1,44 @@
+# Build outputs
+bin/
+obj/
+out/
+artifacts/
+_build/
+
+# Test & coverage results
+TestResults/
+*.trx
+*.coverage
+*.coveragexml
+coverage*.xml
+coverage*.json
+
+# Pinpoint trace outputs (may contain sensitive data)
+.pinpoint/
+traces.jsonl
+traces.jsonl.meta.json
+traces.jsonl.control.json
+*.traces.jsonl
+*.traces.jsonl.meta.json
+*.traces.jsonl.control.json
+
+# IDE / editor files
+.vs/
+.idea/
+.vscode/
+*.user
+*.suo
+*.sln.docstates
+*.swp
+*.swo
+*~
+
+# NuGet / packages
+*.nupkg
+*.snupkg
+packages/
+project.lock.json
+
+# OS files
+.DS_Store
+Thumbs.db
