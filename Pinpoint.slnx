@@ -1,0 +1,11 @@
+<Solution>
+  <Folder Name="/samples/">
+    <Project Path="samples/Shop.Tests/Shop.Tests.csproj" />
+    <Project Path="samples/Shop/Shop.csproj" />
+  </Folder>
+  <Folder Name="/src/">
+    <Project Path="src/Pinpoint.Runtime/Pinpoint.Runtime.csproj" />
+    <Project Path="src/Pinpoint.StartupHook/Pinpoint.StartupHook.csproj" />
+    <Project Path="src/Pinpoint.Weaver/Pinpoint.Weaver.csproj" />
+  </Folder>
+</Solution>
