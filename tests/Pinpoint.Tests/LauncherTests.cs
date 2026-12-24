@@ -35,13 +35,14 @@ public sealed class LauncherTests : IDisposable
     [Fact]
     public void AProgramThatDoesNotExistIsReported() => Assert.Equal(127, Launcher.Start([Path.Combine(directory, "missing")], []));
 
+    /// <summary>As on Windows, except that there the default sharing already keeps other writers out.</summary>
     [Fact]
     public async Task LinesAppendedTogetherStayWhole()
     {
         var file = Path.Combine(directory, "deep", "traces.jsonl");
         await Task.WhenAll(Enumerable.Range(0, 8).Select(writer => Task.Run(() =>
         {
-            for (var i = 0; i < 50; i++) Output.AppendShared(file, [.. Enumerable.Repeat((byte)('a' + writer), 2000), (byte)'\n']);
+            for (var i = 0; i < 50; i++) Output.AppendShared(file, [.. Enumerable.Repeat((byte)('a' + writer), 2000), (byte)'\n'], FileShare.None);
         })));
         var lines = await File.ReadAllLinesAsync(file);
         Assert.Equal(400, lines.Length);

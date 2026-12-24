@@ -23,7 +23,7 @@ static partial class Output
     }
 
     /// <summary>For Windows, where a file opened for appending is not written to at its end by several processes.</summary>
-    internal static void AppendShared(string path, byte[] bytes)
+    internal static void AppendShared(string path, byte[] bytes, FileShare share = FileShare.Read | FileShare.Delete)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         var attempt = 0;
@@ -31,12 +31,12 @@ static partial class Output
         {
             try
             {
-                // No other writer while it is open: the next one waits its turn below.
-                using var file = new FileStream(path, FileMode.Append, FileAccess.Write, FileShare.Read | FileShare.Delete, 1);
+                // Windows lets no other writer open it meanwhile: the next one waits its turn below.
+                using var file = new FileStream(path, FileMode.Append, FileAccess.Write, share, 1);
                 file.Write(bytes);
                 return;
             }
-            catch (IOException) when (attempt++ < 100)
+            catch (IOException) when (attempt++ < 400)
             {
                 Thread.Sleep(5);
             }
