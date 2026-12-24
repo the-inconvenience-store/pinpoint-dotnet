@@ -116,31 +116,34 @@ sealed class AssemblyWeaver
             if (kind.Length > 0) sites.Skip(kind);
             return;
         }
-        var flags = (IsTest(method) ? MethodWeaver.FlagTest : 0) | (CreatesDelegates(method) ? MethodWeaver.FlagScope : 0);
-        var halves = machine is null ? null : AsyncMethod.Find(method, coded);
-        if (machine is not null && halves is null)
+        var iterates = IsIterator(method);
+        var halves = machine is null || iterates ? null : AsyncMethod.Find(method, coded);
+        if (machine is not null && !iterates && halves is null)
         {
             sites.Skip("async");
             return;
         }
+        var flags = (IsTest(method) ? MethodWeaver.FlagTest : 0) | (CreatesDelegates(method) ? MethodWeaver.FlagScope : 0);
         var site = sites.Add(file, declarations.LineOf(point.Document.Url, method, point.StartLine), names.Of(method));
         var weaver = new MethodWeaver(api, sites.First, site, flags);
-        if (halves is null) weaver.WeaveSync(method);
+        if (iterates) weaver.WeaveIterator(method, machine!);
+        else if (halves is null) weaver.WeaveSync(method);
         else weaver.WeaveAsync(halves);
     }
+
+    static bool IsIterator(MethodDefinition method) => method.CustomAttributes.Any(a => IteratorAttributes.Contains(a.AttributeType.FullName));
 
     static SequencePoint? FirstLine(MethodDefinition method) =>
         method.DebugInformation.HasSequencePoints ? method.DebugInformation.SequencePoints.FirstOrDefault(p => !p.IsHidden) : null;
 
     static TypeDefinition? Machine(MethodDefinition method) =>
-        method.CustomAttributes.FirstOrDefault(a => string.Equals(a.AttributeType.FullName, AsyncAttribute, StringComparison.Ordinal))?.ConstructorArguments[0].Value is TypeReference type ? type.Resolve() : null;
+        method.CustomAttributes.FirstOrDefault(a => string.Equals(a.AttributeType.FullName, AsyncAttribute, StringComparison.Ordinal) || IteratorAttributes.Contains(a.AttributeType.FullName))?.ConstructorArguments[0].Value is TypeReference type ? type.Resolve() : null;
 
     /// <summary>The kind of method that is not recorded, as the trace statistics name it; empty for one not worth counting.</summary>
     string? LeftOut(MethodDefinition method)
     {
-        if (method.IsConstructor) return "constructor";
-        if (method.IsGetter || method.IsSetter || method.IsAddOn || method.IsRemoveOn) return "accessor";
-        if (method.CustomAttributes.Any(a => IteratorAttributes.Contains(a.AttributeType.FullName))) return "generator";
+        if (method.IsConstructor && IsPlain(method)) return "constructor";
+        if ((method.IsGetter || method.IsSetter || method.IsAddOn || method.IsRemoveOn) && !IsIterator(method) && IsPlain(method)) return "accessor";
         if (IsUnder(method, "System.CodeDom.Compiler.GeneratedCodeAttribute")) return "generated";
         // Its caller is native code, which passes no exceptions on.
         if (method.CustomAttributes.Any(a => string.Equals(a.AttributeType.Name, "UnmanagedCallersOnlyAttribute", StringComparison.Ordinal))) return "native";
@@ -151,6 +154,13 @@ sealed class AssemblyWeaver
         if (method.Body.Instructions.Any(i => i.OpCode.Code == Code.Jmp)) return "jump";
         return null;
     }
+
+    /// <summary>
+    /// Whether a constructor or accessor only moves values around. Every object an app makes would
+    /// otherwise be a call in its traces, saying nothing its arguments do not.
+    /// </summary>
+    static bool IsPlain(MethodDefinition method) =>
+        !method.Body.Instructions.Any(i => i.OpCode.Code is Code.Call or Code.Callvirt && i.Operand is MethodReference called && called.Name is not ".ctor" && !called.Name.StartsWith("get_", StringComparison.Ordinal) && !called.Name.StartsWith("set_", StringComparison.Ordinal));
 
     static bool IsUnder(MethodDefinition method, string attribute)
     {

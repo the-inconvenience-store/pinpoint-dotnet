@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.ComponentModel;
+using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 
 namespace Pinpoint.Runtime;
@@ -16,6 +17,15 @@ public static class Tracer
     /// <summary>A test method: never gathered into the startup trace.</summary>
     public const int FlagTest = 2;
 
+    /// <summary>Whether calls are being recorded. Woven code looks here before it gathers anything to report.</summary>
+    [SuppressMessage("Design", "MA0069:Non-constant static fields should not be visible", Justification = "Read in every woven call: a field is the cheapest there is.")]
+    [SuppressMessage("Usage", "CA2211:Non-constant fields should not be visible", Justification = "Read in every woven call: a field is the cheapest there is.")]
+    [SuppressMessage("Critical Code Smell", "S2223:Non-constant static fields should not be visible", Justification = "Read in every woven call: a field is the cheapest there is.")]
+    [SuppressMessage("Minor Code Smell", "S1104:Fields should not have public accessibility", Justification = "Read in every woven call: a field is the cheapest there is.")]
+    public static bool On;
+    /// <summary>The arguments of a method that takes none.</summary>
+    public static readonly object?[] NoArguments = [];
+
     internal static Recorder? Active { get; private set; }
     static readonly object StartLock = new();
     static readonly List<Site> Sites = [new("", 0, "startup"), new("", 0, "request")];
@@ -26,7 +36,9 @@ public static class Tracer
     {
         lock (StartLock)
         {
-            if (Active is null && config.Enabled) Active = new Recorder(config, Sites, Stats);
+            if (Active is not null || !config.Enabled) return;
+            Active = new Recorder(config, Sites, Stats);
+            On = true;
         }
     }
 
@@ -127,6 +139,40 @@ public static class Tracer
     {
         if (call is Scope scope) Active!.AsyncDone(scope, error, threw: true);
     }
+
+    /// <summary>An iterator was called. Nothing in it has run yet; the result is kept in its state machine.</summary>
+    public static object? Iterator(int site, object?[] args) => new Iteration(site, args);
+
+    /// <summary>An iterator is asked for an enumerator. One whose last pass is over serves again as it is.</summary>
+    public static object? Afresh(object? pass) => pass is Iteration { Over: true } ? Again(pass) : pass;
+
+    /// <summary>The same iterator is gone through once more, or by another thread.</summary>
+    public static object? Again(object? pass) => pass is Iteration before ? new Iteration(before.Site, before.Args) : null;
+
+    /// <summary>An iterator's body starts, or carries on, to find the next item.</summary>
+    public static void Step(object? pass, out Frame frame)
+    {
+        frame = default;
+        if (pass is Iteration iteration) Active!.Step(iteration, ref frame);
+    }
+
+    /// <summary>The body has found an item, or that there are no <paramref name="more"/>.</summary>
+    public static void Stepped(bool more, object? pass)
+    {
+        if (pass is not Iteration { Call: not null, Over: false } iteration) return;
+        if (more) iteration.Items++;
+        else Active!.End(iteration, new RefStruct(iteration.Items == 1 ? "1 item" : $"{iteration.Items} items"), threw: false);
+    }
+
+    /// <summary>The body threw. Called from an exception filter in some places, and always declines.</summary>
+    public static int StepThrew(object error, object? pass)
+    {
+        if (pass is Iteration { Call: not null, Over: false } iteration) Active!.End(iteration, error, threw: true);
+        return 0;
+    }
+
+    /// <summary>The iterator is disposed of, perhaps before its last item.</summary>
+    public static void Abandon(object? pass) => Stepped(more: false, pass);
 
     /// <summary>A StackExchange.Redis method is about to be called. The result stands for the call in the two methods below.</summary>
     public static object? Calling(object? target, string method, object?[] args)

@@ -63,6 +63,48 @@ public sealed class WeavingTests(WovenFixtures fixtures)
     }
 
     [Fact]
+    public async Task ConstructorsAccessorsAndIteratorsDoWhatTheyDid()
+    {
+        Assert.Equal(Call(fixtures.Plain, "Members", "Run"), Call(fixtures.Woven, "Members", "Run"));
+
+        var root = await fixtures.Trace("Members.Run");
+        Assert.All(Calls(root), call => Assert.False(call.TryGetProperty("open", out _)));
+        Assert.Equal(["[\"Ada\", 3]", "[\"Bob\", 5]", "[\"\", 1]"], Calls(root, "new Account").Select(c => c.GetProperty("args").GetString()), StringComparer.Ordinal);
+        Assert.StartsWith("ArgumentException", Calls(root, "new Account").Last().GetProperty("err").GetString(), StringComparison.Ordinal);
+        Assert.Equal("\"Ada/1\"", Assert.Single(Calls(root, "Account.Label")).GetProperty("ret").GetString());
+        Assert.Equal("[12]", Calls(root, "Account.Limit=").ElementAt(1).GetProperty("args").GetString());
+        // The getter that only returns a field, and a record's constructor, are not worth a call.
+        Assert.Empty(Calls(root, "Account.Limit").Concat(Calls(root, "new Point")));
+        Assert.Equal(["[3] 3 items 3", "[2] 2 items 2", "[2] 2 items 2", "[100] 1 item 1"], Calls(root, "Account.Entries").Select(c => $"{c.GetProperty("args").GetString()} {c.GetProperty("ret").GetString()} {Calls(c, "Account.Entry").Count()}"), StringComparer.Ordinal);
+        Assert.Equal("InvalidOperationException: broken", Assert.Single(Calls(root, "Account.Broken")).GetProperty("err").GetString());
+    }
+
+    [Fact]
+    public async Task AsyncIteratorsDoWhatTheyDid()
+    {
+        Assert.Equal(await (Task<string>)Call(fixtures.Plain, "Members", "RunLater")!, await (Task<string>)Call(fixtures.Woven, "Members", "RunLater")!);
+
+        var root = await fixtures.Trace("Members.RunLater");
+        Assert.All(Calls(root), call => Assert.False(call.TryGetProperty("open", out _)));
+        var passes = Calls(root, "Members.Pages").ToList();
+        Assert.Equal(["3 items", "1 item"], passes.Take(2).Select(c => c.GetProperty("ret").GetString()), StringComparer.Ordinal);
+        Assert.Equal(["\"page 0\"", "\"page 1\"", "\"page 2\""], Calls(passes[0], "Members.Page").Select(c => c.GetProperty("ret").GetString()), StringComparer.Ordinal);
+        Assert.Equal("InvalidOperationException: no pages", passes[2].GetProperty("err").GetString());
+    }
+
+    [Fact]
+    public async Task ValuesNamedLikeSecretsAreNotRecorded()
+    {
+        Call(fixtures.Woven, "Members", "Run");
+        await (Task<string>)Call(fixtures.Woven, "Members", "RunLater")!;
+        var root = await fixtures.Trace("Members.Run");
+        Assert.Equal("[\"Ada\", <masked>]", Args(root, "Members.SignIn"));
+        Assert.Equal("<masked>", Calls(root, "Members.GetToken").First().GetProperty("ret").GetString());
+        var later = await fixtures.Trace("Members.RunLater");
+        Assert.Equal("<masked>", Assert.Single(Calls(later, "Members.GetTokenAsync")).GetProperty("ret").GetString());
+    }
+
+    [Fact]
     public async Task ExceptionsKeepTheirStackTrace()
     {
         var error = Assert.Throws<InvalidOperationException>(() => Call(fixtures.Woven, "Syntax", "Throw"));

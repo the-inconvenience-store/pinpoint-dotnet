@@ -26,6 +26,15 @@ sealed class RuntimeApi
     public MethodReference AsyncDone { get; }
     public MethodReference AsyncThrew { get; }
     public MethodReference Unboxable { get; }
+    public FieldReference On { get; }
+    public FieldReference NoArguments { get; }
+    public MethodReference Iterator { get; }
+    public MethodReference Afresh { get; }
+    public MethodReference Again { get; }
+    public MethodReference Step { get; }
+    public MethodReference Stepped { get; }
+    public MethodReference StepThrew { get; }
+    public MethodReference Abandon { get; }
     public MethodReference Calling { get; }
     public MethodReference Called { get; }
     public MethodReference CallThrew { get; }
@@ -57,6 +66,15 @@ sealed class RuntimeApi
         AsyncDone = Method("AsyncDone", types.Void, types.Object);
         AsyncThrew = Method("AsyncThrew", types.Void, types.Object, types.Object);
         Unboxable = Method("Unboxable", types.Object, types.String);
+        On = new FieldReference("On", types.Boolean, tracer);
+        NoArguments = new FieldReference("NoArguments", values, tracer);
+        Iterator = Method("Iterator", types.Object, types.Int32, values);
+        Afresh = Method("Afresh", types.Object, types.Object);
+        Again = Method("Again", types.Object, types.Object);
+        Step = Method("Step", types.Void, types.Object, frame);
+        Stepped = Method("Stepped", types.Void, types.Boolean, types.Object);
+        StepThrew = Method("StepThrew", types.Int32, types.Object, types.Object);
+        Abandon = Method("Abandon", types.Void, types.Object);
         Calling = Method("Calling", types.Object, types.Object, types.String, values);
         Called = Method("Called", types.Void, types.Object, types.Object);
         CallThrew = Method("CallThrew", types.Int32, types.Object, types.Object);

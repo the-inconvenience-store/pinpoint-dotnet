@@ -36,7 +36,10 @@ sealed class Names
         // An explicit implementation is named after its interface: "App.IStore<System.Int32>.Get".
         var dot = name.LastIndexOf('.');
         if (dot >= 0) name = name[(dot + 1)..];
-        return $"{TypeName(method.DeclaringType)}.{name}";
+        var type = TypeName(method.DeclaringType);
+        if (method.IsConstructor) return method.IsStatic ? $"static {type}" : $"new {type}";
+        if (method.IsGetter) return $"{type}.{name["get_".Length..]}";
+        return method.IsSetter ? $"{type}.{name["set_".Length..]}=" : $"{type}.{name}";
     }
 
     /// <summary><c>Build</c> for <c>&lt;Build&gt;b__0_0</c>, <c>Main</c> for a lambda in top-level statements.</summary>

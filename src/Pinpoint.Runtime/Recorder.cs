@@ -174,6 +174,43 @@ sealed partial class Recorder
         Finish(call.Trace, call.Call, joined: true);
     }
 
+    /// <summary>
+    /// As <see cref="Resume"/>, but the async context stays the caller's: the body of an iterator runs
+    /// inside whatever asks it for an item, and gives nothing back to the runtime to restore.
+    /// </summary>
+    public void Step(Iteration pass, ref Frame frame)
+    {
+        var scope = Context.Value;
+        var thread = CurrentThread;
+        if (!pass.Started)
+        {
+            pass.Started = true;
+            pass.Call = EnterAsync(pass.Site, pass.Args, 0);
+        }
+        if (pass.Call is not { } call || pass.Over) return;
+        frame.Trace = call.Trace;
+        frame.Call = call.Call;
+        frame.SavedScope = call;
+        frame.PrevTrace = thread.Trace;
+        frame.PrevCall = thread.Call;
+        frame.PrevScope = thread.Scope;
+        frame.PrevEnded = thread.Ended;
+        thread.Trace = call.Trace;
+        thread.Call = call.Call;
+        thread.Scope = scope;
+        thread.Ended = false;
+        Interlocked.Increment(ref call.Running);
+    }
+
+    public void End(Iteration pass, object? value, bool threw)
+    {
+        pass.Over = true;
+        var call = pass.Call!;
+        var thread = CurrentThread;
+        if (ReferenceEquals(thread.Trace, call.Trace) && thread.Call == call.Call) thread.Ended = true;
+        AsyncDone(call, value, threw);
+    }
+
     public static void SetValue(ref Frame frame, object? value) => frame.Trace![frame.Call].Value = value;
 
     public static void SetError(ref Frame frame, object? error)

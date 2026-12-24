@@ -25,7 +25,9 @@ sealed class Declarations
             if (local < 0) return codeLine;
             name = name[(local + 4)..].Split('|')[0];
         }
-        name = name[(name.LastIndexOf('.') + 1)..];
+        // An accessor is declared where its code is, as far as anyone looking for it is concerned.
+        if (method.IsGetter || method.IsSetter) return codeLine;
+        name = method.IsConstructor ? method.DeclaringType.Name.Split('`')[0] : name[(name.LastIndexOf('.') + 1)..];
         var lines = files.GetOrAdd(source, static path => File.Exists(path) ? File.ReadAllLines(path) : []);
         // A type or modifier before the name, and no call, assignment or statement keyword.
         var declaration = new Regex($@"^\s*(?!return\b|await\b|throw\b|yield\b|else\b|new\b|in\b|case\b)[^=;/""]*[\w>\]?)*&]\s+([\w.<>,\s]+\.)?{Regex.Escape(name)}\s*(<[^()]*>)?\s*\(", RegexOptions.ExplicitCapture | RegexOptions.CultureInvariant, Timeout);
