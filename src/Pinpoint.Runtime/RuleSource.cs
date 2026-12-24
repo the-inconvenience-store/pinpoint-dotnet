@@ -1,4 +1,5 @@
 using System.Text.Encodings.Web;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 
@@ -79,7 +80,7 @@ sealed class RuleSource(string output, string? app)
             {
                 var control = new JsonObject { ["rules"] = rules.DeepClone() };
                 if (paused.Count > 0) control["paused"] = new JsonArray([.. paused.Select(name => JsonValue.Create(name))]);
-                Output.Replace(path, control.ToJsonString(Indented) + "\n");
+                Output.Replace(path, Encoding.UTF8.GetBytes(control.ToJsonString(Indented) + "\n"));
             }
             seen = File.GetLastWriteTimeUtc(path);
         }

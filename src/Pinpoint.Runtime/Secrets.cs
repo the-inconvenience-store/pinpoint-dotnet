@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Text.RegularExpressions;
 
 namespace Pinpoint.Runtime;
@@ -40,11 +41,31 @@ static partial class Secrets
     [GeneratedRegex(@"(?<keep>(password|pwd|token|secret|api_?key|account_?key)(\\*"")?\s*(:|=>)\s*(?<quote>\\*""))(?!\k<quote>|<masked>)([^\r\n]+?(?<!\\)(?<end>\k<quote>)|[^\r\n]+$)", Options, TimeoutMs)]
     private static partial Regex Named();
 
-    /// <summary>What every pattern above needs one of. Most values have none, and looking is much cheaper than matching.</summary>
-    static readonly string[] Signs = ["://", "password", "pwd", "token", "secret", "key", "sig", "bearer", "basic"];
+    /// <summary>Each of what every pattern above needs one of has one of these: "://", passWord, pWd, toKen, seCret, Key, siG, Bearer, Basic, eyJ.</summary>
+    static readonly SearchValues<char> Marks = SearchValues.Create("/JwWkKcCgGbB");
 
-    static bool MayHoldSecrets(string text) =>
-        text.Contains("eyJ", StringComparison.Ordinal) || Array.Exists(Signs, sign => text.Contains(sign, StringComparison.OrdinalIgnoreCase));
+    /// <summary>Whether matching the patterns is worthwhile. Most values have nothing they look for, and one pass over them says so.</summary>
+    static bool MayHoldSecrets(ReadOnlySpan<char> text)
+    {
+        for (var at = 0; text[at..].IndexOfAny(Marks) is >= 0 and var found; at++)
+        {
+            at += found;
+            var sign = text[at] switch
+            {
+                '/' => Has(text, at - 1, "://"),
+                'J' => Has(text, at - 2, "eyJ"),
+                'w' or 'W' => Has(text, at - 4, "password") || Has(text, at - 1, "pwd"),
+                'k' or 'K' => Has(text, at, "key") || Has(text, at - 2, "token"),
+                'c' or 'C' => Has(text, at - 2, "secret"),
+                'g' or 'G' => Has(text, at - 2, "sig"),
+                _ => Has(text, at, "bearer") || Has(text, at, "basic"),
+            };
+            if (sign) return true;
+        }
+        return false;
+    }
+
+    static bool Has(ReadOnlySpan<char> text, int at, string word) => at >= 0 && text[at..].StartsWith(word, StringComparison.OrdinalIgnoreCase);
 
     public static string Hide(string text)
     {

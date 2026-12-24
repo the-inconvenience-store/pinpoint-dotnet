@@ -18,4 +18,9 @@ sealed record Site(string File, int Line, string Name)
         if (name[^1] == ')' && name.IndexOf('(') is > 0 and var open) name = name[..open];
         return name.SequenceEqual(wanted);
     }
+
+    /// <summary>The method as every call to it names it in a trace: <c>"fn":{…}</c>. Made once, when first written.</summary>
+    public byte[] Json => json ??= [.. new Utf8Text().Append("\"fn\":{\"file\":"u8).Quote(File).Append(",\"line\":"u8).Append(Line).Append(",\"name\":"u8).Quote(Name).Append('}').Written];
+
+    byte[]? json;
 }

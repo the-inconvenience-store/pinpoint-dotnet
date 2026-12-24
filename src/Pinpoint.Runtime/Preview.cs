@@ -22,9 +22,14 @@ sealed class Preview
     /// </summary>
     static readonly ConditionalWeakTable<object, object> FirstShown = [];
 
+    /// <summary>Used for one preview after another.</summary>
+    [ThreadStatic] static StringBuilder? spare;
+
+    readonly StringBuilder text;
     readonly bool full;
     readonly long trace;
-    readonly HashSet<object>? seen;
+    /// <summary>What a full preview has shown already, once it has shown anything that could come again.</summary>
+    HashSet<object>? seen;
     int left;
     /// <summary>How many instances with private state the value being described is inside.</summary>
     int within;
@@ -33,70 +38,109 @@ sealed class Preview
     int MaxItems => full ? 100 : 4;
     int MaxFields => full ? 100 : 6;
 
-    Preview(bool full, long trace)
+    Preview(StringBuilder text, bool full, long trace)
     {
+        this.text = text;
         this.full = full;
         this.trace = trace;
         left = full ? FullChars : int.MaxValue;
-        if (full) seen = new HashSet<object>(ReferenceEqualityComparer.Instance);
     }
 
-    public static string Short(object? value) => new Preview(full: false, 0).Render(value, ShortDepth);
+    public static string Short(object? value) => Of(value, full: false, 0);
 
     /// <summary><paramref name="trace"/> is the trace being written, or 0 to open long-lived objects too.</summary>
-    public static string Full(object? value, long trace) => new Preview(full: true, trace).Render(value, FullDepth);
+    public static string Full(object? value, long trace) => Of(value, full: true, trace);
 
-    string Render(object? value, int depth)
+    static string Of(object? value, bool full, long trace)
     {
-        if (left <= 0) return "…";
-        string text;
+        // What calls without arguments and without a result have.
+        if (value is null) return "null";
+        if (value is object[] { Length: 0 }) return "[]";
+        if (value is Undefined) return "undefined";
+        var to = (spare ??= new StringBuilder()).Clear();
+        new Preview(to, full, trace).Render(value, full ? FullDepth : ShortDepth);
+        return to.ToString();
+    }
+
+    void Render(object? value, int depth)
+    {
+        if (left <= 0)
+        {
+            text.Append('…');
+            return;
+        }
+        var start = text.Length;
         try
         {
-            text = Describe(value, depth);
+            Describe(value, depth);
         }
         catch (Exception error) when (error is InvalidOperationException or ArgumentException or IndexOutOfRangeException or NullReferenceException or NotSupportedException)
         {
             // Another thread is changing it.
-            text = $"{TypeName(value!.GetType())}{{…}}";
+            text.Length = start;
+            text.Append(TypeName(value!.GetType())).Append("{…}");
         }
-        left -= text.Length;
-        return text;
+        left -= text.Length - start;
     }
 
-    string Describe(object? value, int depth)
+    void Describe(object? value, int depth)
     {
-        if (value is null) return "null";
-        if (value is string s) return Quote(s);
-        if (value is Undefined) return "undefined";
-        if (value is RefStruct unboxable) return unboxable.Text;
-        if (Scalar(value) is { } scalar) return scalar;
-        var type = value.GetType();
-        if (value is Delegate function) return $"ƒ {MethodName(function.Method.Name)}";
-        if (value is Exception error) return Error(error);
-        if (value is Type described) return $"Type({TypeName(described)})";
-        if (value is Task task) return Finished(task, depth);
-        if (value is byte[] bytes) return $"Uint8Array({bytes.Length})";
-        if (depth == 0) return Closed(value, type);
+        if (value is null) text.Append("null");
+        else if (value is string s) Quote(s);
+        else if (value is Undefined) text.Append("undefined");
+        else if (value is RefStruct unboxable) text.Append(unboxable.Text);
+        else if (!Scalar(value)) Compound(value, depth);
+    }
+
+    void Compound(object value, int depth)
+    {
+        if (value is Delegate function) text.Append("ƒ ").Append(MethodName(function.Method.Name));
+        else if (value is Exception error) Error(error);
+        else if (value is Type described) text.Append("Type(").Append(TypeName(described)).Append(')');
+        else if (value is Task task) Finished(task, depth);
+        else if (value is byte[] bytes) text.Append("Uint8Array(").Append(bytes.Length).Append(')');
+        else if (depth == 0) Closed(value, value.GetType());
+        else Open(value, value.GetType(), depth);
+    }
+
+    void Open(object value, Type type, int depth)
+    {
         if (!type.IsValueType)
         {
-            if (trace != 0 && IsLongLived(value)) return Short(value) + LongLived;
-            if (seen?.Add(value) == false) return Closed(value, type);
+            if (trace != 0 && IsLongLived(value))
+            {
+                new Preview(text, full: false, 0).Render(value, ShortDepth);
+                text.Append(LongLived);
+                return;
+            }
+            if (full && !(seen ??= new HashSet<object>(ReferenceEqualityComparer.Instance)).Add(value))
+            {
+                Closed(value, type);
+                return;
+            }
         }
-        if (value is Array array) return List(array, array.Length, depth);
-        if (IsFrameworkCollection(type)) return Collection(value, type, depth) ?? $"{TypeName(type)}{{…}}";
+        if (value is Array array)
+        {
+            List(array, array.Length, depth);
+            return;
+        }
         var shape = Shape.Of(type);
-        if (!shape.IsData && !full) return $"{shape.Name}{{…}}";
-        return Fields(value, shape, depth);
+        if (shape.IsCollection)
+        {
+            if (!Collection(value, shape, depth)) text.Append(shape.Name).Append("{…}");
+        }
+        else if (!shape.IsData && !full) text.Append(shape.Name).Append("{…}");
+        else Fields(value, shape, depth);
     }
 
     /// <summary>A value at the depth limit: its type, and its size when it is a collection.</summary>
-    static string Closed(object value, Type type) => value switch
+    void Closed(object value, Type type)
     {
-        Array array => $"Array({array.Length})",
-        IDictionary map when IsFrameworkCollection(type) => $"Map({map.Count})",
-        ICollection list when IsFrameworkCollection(type) => $"Array({list.Count})",
-        _ => $"{TypeName(type)}{{…}}",
-    };
+        if (value is Array array) text.Append("Array(").Append(array.Length).Append(')');
+        else if (value is IDictionary map && IsFrameworkCollection(type)) text.Append("Map(").Append(map.Count).Append(')');
+        else if (value is ICollection list && IsFrameworkCollection(type)) text.Append("Array(").Append(list.Count).Append(')');
+        else text.Append(TypeName(type)).Append("{…}");
+    }
 
     bool IsLongLived(object value)
     {
@@ -105,29 +149,41 @@ sealed class Preview
         return false;
     }
 
-    string? Scalar(object value) => value switch
+    bool Scalar(object value)
     {
-        bool b => b ? "true" : "false",
-        char c => Quote(c.ToString()),
-        double d => d.ToString("R", CultureInfo.InvariantCulture),
-        float f => f.ToString("R", CultureInfo.InvariantCulture),
-        Enum e => e.ToString(),
-        DateTime or DateTimeOffset or DateOnly or TimeOnly => Quote(((IFormattable)value).ToString("O", CultureInfo.InvariantCulture)),
-        TimeSpan or Guid or Version => Quote(value.ToString()!),
-        Uri uri => Quote(uri.OriginalString),
-        nint or nuint or Half or Int128 or UInt128 or System.Numerics.BigInteger => ((IFormattable)value).ToString(null, CultureInfo.InvariantCulture),
-        IConvertible number when value.GetType().IsPrimitive || value is decimal => number.ToString(CultureInfo.InvariantCulture),
-        _ => null,
-    };
+        if (value is bool b) text.Append(b ? "true" : "false");
+        else if (value is char c) Quote(new ReadOnlySpan<char>(in c));
+        else if (value is Enum) text.Append(value);
+        else if (value is DateTime or DateTimeOffset or DateOnly or TimeOnly) Quote(((IFormattable)value).ToString("O", CultureInfo.InvariantCulture));
+        else if (value is TimeSpan or Guid or Version) Quote(value.ToString());
+        else if (value is Uri uri) Quote(uri.OriginalString);
+        else if (value is decimal or nint or nuint or Half or Int128 or UInt128 or System.Numerics.BigInteger || value.GetType().IsPrimitive) text.Append(CultureInfo.InvariantCulture, $"{value}");
+        else return false;
+        return true;
+    }
 
-    string Quote(string text) => Json.Quote(new StringBuilder(), text.Length > MaxString ? string.Concat(text.AsSpan(0, MaxString), "…") : text).ToString();
+    void Quote(ReadOnlySpan<char> value)
+    {
+        if (value.Length <= MaxString)
+        {
+            Json.Quote(text, value);
+            return;
+        }
+        Json.Quote(text, value[..MaxString]);
+        text.Insert(text.Length - 1, '…');
+    }
 
     /// <summary>A task with its result, when it has one. Reading that of an unfinished task would wait for it.</summary>
-    string Finished(Task task, int depth)
+    void Finished(Task task, int depth)
     {
-        if (depth == 0 || !task.IsCompletedSuccessfully) return "Task{…}";
-        var result = ResultOf(task);
-        return result is Undefined ? "Task{…}" : $"Task{{Result:{Render(result, depth - 1)}}}";
+        if (depth == 0 || !task.IsCompletedSuccessfully || ResultOf(task) is var result && result is Undefined)
+        {
+            text.Append("Task{…}");
+            return;
+        }
+        text.Append("Task{Result:");
+        Render(result, depth - 1);
+        text.Append('}');
     }
 
     /// <summary>What a task that has succeeded holds; <see cref="Undefined"/> for one that holds nothing.</summary>
@@ -143,22 +199,21 @@ sealed class Preview
         return Undefined.Value;
     }
 
-    string Error(Exception error)
+    void Error(Exception error)
     {
-        var text = $"{TypeName(error.GetType())}: {Message(error)}";
-        if (!full) return text;
-        var chain = new StringBuilder(text);
-        for (var inner = error.InnerException; inner is not null && chain.Length < MaxString; inner = inner.InnerException) chain.Append(CultureInfo.InvariantCulture, $" ← {TypeName(inner.GetType())}: {Message(inner)}");
-        return chain.ToString();
+        var start = text.Length;
+        text.Append(TypeName(error.GetType())).Append(": ").Append(Message(error));
+        if (!full) return;
+        for (var inner = error.InnerException; inner is not null && text.Length - start < MaxString; inner = inner.InnerException) text.Append(" ← ").Append(TypeName(inner.GetType())).Append(": ").Append(Message(inner));
     }
 
     /// <summary>The message as given to the constructor: an app's exception may compute the property.</summary>
     static string Message(Exception error) =>
         IsFramework(error.GetType()) ? error.Message : Shape.MessageField.GetValue(error) as string ?? "";
 
-    string List(IEnumerable items, int count, int depth)
+    void List(IEnumerable items, int count, int depth)
     {
-        var text = new StringBuilder("[");
+        text.Append('[');
         var shown = 0;
         if (count > 0)
         {
@@ -166,37 +221,48 @@ sealed class Preview
             {
                 if (shown == MaxItems || left <= 0) break;
                 if (shown++ > 0) text.Append(", ");
-                text.Append(Render(item, depth - 1));
+                Render(item, depth - 1);
             }
         }
-        if (count > shown) text.Append(shown > 0 ? ", " : "").Append("…+").Append(count - shown);
-        return text.Append(']').ToString();
+        End(shown, count, ']');
     }
 
-    /// <summary>One of the framework's collections, or null for a type that only wraps something unknown.</summary>
-    string? Collection(object value, Type type, int depth)
+    /// <summary>How many more there are than were shown, and the closing bracket.</summary>
+    void End(int shown, int count, char bracket)
+    {
+        if (count > shown) text.Append(shown > 0 ? ", …+" : "…+").Append(count - shown);
+        text.Append(bracket);
+    }
+
+    /// <summary>One of the framework's collections. False for a type that only wraps something unknown.</summary>
+    bool Collection(object value, Shape shape, int depth)
     {
         // These hand out another collection's items, which may be the app's own type.
-        if (Shape.Of(type).Wrapped is { } wrapped) return Render(wrapped.GetValue(value), depth);
-        if (value is IDictionary map)
-        {
-            if (!full) return $"Map({map.Count})";
-            var text = new StringBuilder($"Map({map.Count}){{");
-            var shown = 0;
-            foreach (DictionaryEntry entry in map)
-            {
-                if (shown == MaxItems || left <= 0) break;
-                if (shown++ > 0) text.Append(", ");
-                text.Append(Render(entry.Key, depth - 1)).Append(" => ").Append(Render(entry.Value, depth - 1));
-            }
-            if (map.Count > shown) text.Append(shown > 0 ? ", " : "").Append("…+").Append(map.Count - shown);
-            return text.Append('}').ToString();
-        }
-        if (value is not IEnumerable items || Shape.Of(type).Count is not { } count) return null;
-        return List(items, (int)count.GetValue(value)!, depth);
+        if (shape.Wrapped is { } wrapped) Render(wrapped.GetValue(value), depth);
+        else if (value is IDictionary map) Map(map, depth);
+        else if (value is IEnumerable items && shape.Count is { } count) List(items, (int)count.GetValue(value)!, depth);
+        else return false;
+        return true;
     }
 
-    string Fields(object value, Shape shape, int depth)
+    void Map(IDictionary map, int depth)
+    {
+        text.Append("Map(").Append(map.Count).Append(')');
+        if (!full) return;
+        text.Append('{');
+        var shown = 0;
+        foreach (DictionaryEntry entry in map)
+        {
+            if (shown == MaxItems || left <= 0) break;
+            if (shown++ > 0) text.Append(", ");
+            Render(entry.Key, depth - 1);
+            text.Append(" => ");
+            Render(entry.Value, depth - 1);
+        }
+        End(shown, map.Count, '}');
+    }
+
+    void Fields(object value, Shape shape, int depth)
     {
         // The instance asked about is shown whole. One held inside it shows its fields and one level
         // into them; one inside that, its plain fields only. Data types are shown however deep they are.
@@ -206,7 +272,7 @@ sealed class Preview
             within++;
             if (outer > 0) depth = Math.Min(depth, outer == 1 ? 2 : 1);
         }
-        var text = new StringBuilder(shape.Name).Append('{');
+        text.Append(shape.Name).Append('{');
         var shown = 0;
         foreach (var (name, field) in shape.Fields)
         {
@@ -214,12 +280,12 @@ sealed class Preview
             var held = field.GetValue(value);
             if (held is Delegate) continue;
             if (shown++ > 0) text.Append(", ");
-            text.Append(name).Append(':').Append(Render(held, depth - 1));
+            text.Append(name).Append(':');
+            Render(held, depth - 1);
         }
         within = outer;
-        if (shown == 0 && shape.Total > 0) return $"{shape.Name}{{…}}";
-        if (shape.Total > shown) text.Append(shown > 0 ? ", " : "").Append("…+").Append(shape.Total - shown);
-        return text.Append('}').ToString();
+        if (shown == 0 && shape.Total > 0) text.Append("…}");
+        else End(shown, shape.Total, '}');
     }
 
     static bool IsFramework(Type type) => Shape.Of(type).IsFramework;

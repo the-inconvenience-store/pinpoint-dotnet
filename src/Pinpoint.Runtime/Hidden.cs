@@ -6,6 +6,6 @@ sealed class Hidden(Site fn)
     public readonly Site Fn = fn;
     public int Calls;
     public double Ms;
-    public (string Args, string Ret) First;
-    public (string Args, string Ret)? Last;
+    public int First;
+    public int Last;
 }

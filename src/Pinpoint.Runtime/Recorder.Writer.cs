@@ -1,6 +1,5 @@
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.InteropServices;
-using System.Text;
 using static Pinpoint.Runtime.SlotFlags;
 
 namespace Pinpoint.Runtime;
@@ -10,7 +9,7 @@ sealed partial class Recorder
 {
     const double MetaDelayMs = 500;
     const double SweepMs = 250;
-    /// <summary>Traces finishing together are appended together, up to about this many characters.</summary>
+    /// <summary>Traces finishing together are appended together, up to about this many bytes.</summary>
     const int MaxPending = 1 << 20;
     /// <summary>
     /// A trace of this many calls gets a thread of its own. It can take seconds, for which the traces
@@ -42,7 +41,7 @@ sealed partial class Recorder
     /// <summary>Kept because a registration that is collected is undone.</summary>
     readonly List<PosixSignalRegistration> signals = [];
     /// <summary>Lines not appended to the file yet. Guarded by <see cref="writing"/>.</summary>
-    readonly StringBuilder lines = new();
+    readonly Utf8Text lines = new();
 
     void StartWriter()
     {
@@ -233,7 +232,7 @@ sealed partial class Recorder
         lock (sites)
         {
             metaSites = sites.Count;
-            Output.Replace($"{config.Out}.meta.json", Json.Meta(stats, written + open.Values.Sum(t => (long)t.Count), sites));
+            Output.Replace($"{config.Out}.meta.json", Json.Meta(stats, written + open.Values.Sum(t => (long)t.Count), sites).Written);
         }
     }
 
@@ -244,13 +243,13 @@ sealed partial class Recorder
         written += trace.Count;
         if (trace.Count < LargeTrace)
         {
-            WriteNow(trace, reuse);
+            WriteNow(trace, reuse, large: false);
             return;
         }
         lock (asideLock) aside++;
         var thread = new Thread(() =>
         {
-            Output.Try(() => WriteNow(trace, reuse));
+            Output.Try(() => WriteNow(trace, reuse, large: true));
             lock (asideLock)
             {
                 aside--;
@@ -261,23 +260,31 @@ sealed partial class Recorder
         thread.Start();
     }
 
-    void WriteNow(Trace trace, bool reuse)
+    /// <summary>Small traces are added to <see cref="lines"/>, with <see cref="writing"/> held; large ones, on their own threads, are written by themselves.</summary>
+    void WriteNow(Trace trace, bool reuse, bool large)
     {
         var start = Clock.Now;
-        string? line;
+        var to = large ? new Utf8Text() : lines;
+        var length = to.Length;
+        var built = false;
         try
         {
-            line = Build(trace);
+            built = Build(to, trace);
         }
         finally
         {
             trace.Release(reuse);
+            if (!built) to.Cut(length);
         }
-        if (line is null) return;
+        if (!built) return;
         lock (writing)
         {
-            lines.Append(line).Append('\n');
-            if (lines.Length >= MaxPending) Append();
+            if (large)
+            {
+                Append();
+                Output.Append(config.Out, to.Written);
+            }
+            else if (lines.Length >= MaxPending) Append();
             stats.FlushMsMax = Math.Max(stats.FlushMsMax, Clock.Round(Clock.Ms(Clock.Now - start)));
             if (metaDue == 0) metaDue = Clock.Now + Clock.Ticks(MetaDelayMs);
         }
@@ -297,20 +304,21 @@ sealed partial class Recorder
         if (lines.Length == 0) return;
         try
         {
-            Output.Append(config.Out, lines.ToString());
+            Output.Append(config.Out, lines.Written);
         }
         finally
         {
-            lines.Clear();
+            lines.Cut(0);
         }
     }
 
-    string? Build(Trace trace)
+    /// <summary>Writes a trace as a line, unless recording it is paused.</summary>
+    bool Build(Utf8Text to, Trace trace)
     {
         var count = trace.Count;
         var named = Table();
         var (rule, paused) = rules.For(trace.Inbound, fn => Named(trace, count, named, fn).Count > 0);
-        if (paused) return null;
+        if (paused) return false;
         double keepMs = config.MinMs;
         if (rule is not null)
         {
@@ -320,7 +328,8 @@ sealed partial class Recorder
         }
         var tree = new TreeBuilder(named, trace, keepMs, openAll: rule is not null);
         tree.Build(count);
-        return Json.Record(trace, config.App, count, rule is null ? null : Detail(rule, keepMs), tree);
+        Json.Record(to, trace, config.App, count, rule is null ? null : Detail(rule, keepMs), tree);
+        return true;
     }
 
     static string Detail(DetailRule rule, double keepMs)

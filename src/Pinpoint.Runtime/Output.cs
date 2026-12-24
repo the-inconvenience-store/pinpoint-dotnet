@@ -1,5 +1,4 @@
 using System.Runtime.InteropServices;
-using System.Text;
 
 namespace Pinpoint.Runtime;
 
@@ -15,15 +14,14 @@ static partial class Output
     /// processes would overwrite each other's lines; O_APPEND writes at the end as it is.
     /// The file is opened each time because <c>pinpoint clear</c> replaces it.
     /// </summary>
-    public static void Append(string path, string lines)
+    public static void Append(string path, ReadOnlySpan<byte> lines)
     {
-        var bytes = Encoding.UTF8.GetBytes(lines);
-        if (OperatingSystem.IsWindows()) AppendShared(path, bytes);
-        else AppendUnix(path, bytes);
+        if (OperatingSystem.IsWindows()) AppendShared(path, lines);
+        else AppendUnix(path, lines);
     }
 
     /// <summary>For Windows, where a file opened for appending is not written to at its end by several processes.</summary>
-    internal static void AppendShared(string path, byte[] bytes, FileShare share = FileShare.Read | FileShare.Delete)
+    internal static void AppendShared(string path, ReadOnlySpan<byte> bytes, FileShare share = FileShare.Read | FileShare.Delete)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         var attempt = 0;
@@ -43,7 +41,7 @@ static partial class Output
         }
     }
 
-    static void AppendUnix(string path, byte[] bytes)
+    static void AppendUnix(string path, ReadOnlySpan<byte> bytes)
     {
         var fd = Open(path, WriteOnly | AppendFlag);
         if (fd < 0)
@@ -60,7 +58,7 @@ static partial class Output
             _ = Flock(fd, LockExclusive);
             for (var at = 0; at < bytes.Length;)
             {
-                var wrote = Write(fd, bytes.AsSpan(at), bytes.Length - at);
+                var wrote = Write(fd, bytes[at..], bytes.Length - at);
                 if (wrote <= 0) throw new IOException($"cannot write {path} (errno {Marshal.GetLastPInvokeError()})");
                 at += (int)wrote;
             }
@@ -72,10 +70,10 @@ static partial class Output
     }
 
     /// <summary>Writes a whole file in one step, so no reader sees half of it.</summary>
-    public static void Replace(string path, string text)
+    public static void Replace(string path, ReadOnlySpan<byte> text)
     {
         var temp = $"{path}.{Environment.ProcessId}.tmp";
-        File.WriteAllText(temp, text);
+        using (var file = File.Create(temp)) file.Write(text);
         File.Move(temp, path, overwrite: true);
     }
 

@@ -1,8 +1,9 @@
 namespace Pinpoint.Runtime;
 
 /// <summary>A call that is written in full.</summary>
-sealed class Node(Site fn)
+sealed class Node(int call, Site fn)
 {
+    public readonly int Call = call;
     public readonly Site Fn = fn;
     public double T;
     public double Dur;
@@ -10,8 +11,7 @@ sealed class Node(Site fn)
     public bool Threw;
     public bool Open;
     public bool Late;
-    public string Args = "";
-    public string Out = "";
+    /// <summary>Longer previews, held from when the call is begun to be written until it is finished.</summary>
     public string? FullArgs;
     public string? FullOut;
     public List<Edge>? Edges;

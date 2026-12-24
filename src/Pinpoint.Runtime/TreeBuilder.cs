@@ -14,8 +14,8 @@ sealed class TreeBuilder(Site[] table, Trace trace, double keepMs, bool openAll)
     const int InsideMax = 5;
 
     /// <summary>
-    /// Characters of full previews one trace holds; the calls visited after that keep only their short
-    /// ones. A trace of tens of thousands of kept calls would otherwise take seconds to write.
+    /// Characters of full previews in one trace; the calls written after that have only their short ones.
+    /// A trace of tens of thousands of kept calls would otherwise take seconds to write.
     /// </summary>
     const int MaxFullChars = 8_000_000;
 
@@ -92,24 +92,16 @@ sealed class TreeBuilder(Site[] table, Trace trace, double keepMs, bool openAll)
     void KeepCall(int call, ref Slot slot, int flags)
     {
         var done = (flags & Done) != 0;
-        var value = done || slot.Value is not Scope ? slot.Value : Undefined.Value;
-        var node = new Node(table[slot.Site])
+        var node = new Node(call, table[slot.Site])
         {
             T = Milliseconds(slot.Start),
             Dur = Clock.Round(Clock.Ms((done ? slot.End : now) - slot.Start)),
             Async = (flags & Async) != 0,
             Threw = (flags & Threw) != 0,
             Open = !done,
-            Args = Preview.Short(slot.Args),
-            Out = Preview.Short(value),
             HiddenCalls = slot.Hidden,
             Edges = edges.GetValueOrDefault(call),
         };
-        if (openAll || fullChars < MaxFullChars)
-        {
-            node.FullArgs = Fuller(slot.Args, node.Args);
-            node.FullOut = Fuller(value, node.Out);
-        }
         if (call != 0)
         {
             ref var parent = ref trace[slot.Parent];
@@ -119,6 +111,20 @@ sealed class TreeBuilder(Site[] table, Trace trace, double keepMs, bool openAll)
         }
         nodes.Add((call, node));
         slot.Node = nodes.Count;
+    }
+
+    /// <summary>The short previews of a call that is about to be written. The full ones, when they say more, are left on the node.</summary>
+    public (string Args, string Out) Describe(Node node)
+    {
+        ref var slot = ref trace[node.Call];
+        var value = node.Open && slot.Value is Scope ? Undefined.Value : slot.Value;
+        var (args, result) = (Preview.Short(slot.Args), Preview.Short(value));
+        if (openAll || fullChars < MaxFullChars)
+        {
+            node.FullArgs = Fuller(slot.Args, args);
+            node.FullOut = Fuller(value, result);
+        }
+        return (args, result);
     }
 
     /// <summary>The full preview of a value, when it says more than the short one.</summary>
@@ -134,7 +140,6 @@ sealed class TreeBuilder(Site[] table, Trace trace, double keepMs, bool openAll)
     void AttachRuns()
     {
         var groups = new Dictionary<(Node, int), Hidden>();
-        var newest = new Dictionary<Hidden, int>();
         var inside = new Dictionary<Node, Dictionary<int, int>>();
         for (var i = runs.Count - 1; i >= 0; i--)
         {
@@ -150,22 +155,18 @@ sealed class TreeBuilder(Site[] table, Trace trace, double keepMs, bool openAll)
             }
             if (!groups.TryGetValue((node, site), out var group))
             {
-                groups[(node, site)] = group = new Hidden(table[site]) { First = Sample(first) };
+                groups[(node, site)] = group = new Hidden(table[site]) { First = first };
                 (node.HiddenGroups ??= []).Add(group);
             }
             group.Calls += calls;
             group.Ms += Clock.Ms(ticks);
-            newest[group] = last;
+            group.Last = last;
         }
-        foreach (var (group, call) in newest)
-        {
-            group.Ms = Clock.Round(group.Ms);
-            if (group.Calls > 1) group.Last = Sample(call);
-        }
+        foreach (var group in groups.Values) group.Ms = Clock.Round(group.Ms);
         foreach (var (node, tally) in inside) node.HiddenInside = [.. tally.OrderByDescending(t => t.Value).Take(InsideMax).Select(t => (table[t.Key], t.Value))];
     }
 
-    (string Args, string Ret) Sample(int call) => (Preview.Short(trace[call].Args), Preview.Short(trace[call].Value));
+    public (string Args, string Ret) Sample(int call) => (Preview.Short(trace[call].Args), Preview.Short(trace[call].Value));
 
     double Milliseconds(long ticks) => Clock.Round(Clock.Ms(ticks - start));
 
