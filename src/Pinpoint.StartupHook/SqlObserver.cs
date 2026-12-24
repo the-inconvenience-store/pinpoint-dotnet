@@ -35,6 +35,7 @@ sealed class SqlObserver : EventObserver
         {
             running.Remove(command);
             edge.Error = Get<Exception>(payload, "Exception")?.Message;
+            edge.Succeeded = edge.Error is null;
             edge.End = Clock.Now;
         }
     }

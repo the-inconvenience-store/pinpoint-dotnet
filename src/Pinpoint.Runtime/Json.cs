@@ -106,7 +106,7 @@ static class Json
         if (node.Edges is { Count: > 0 } edges)
         {
             to.Append(",\"edges\":[");
-            for (var i = 0; i < edges.Count; i++) Edge(i > 0 ? to.Append(',') : to, edges[i], trace.StartTicks);
+            for (var i = 0; i < edges.Count; i++) Edge(i > 0 ? to.Append(',') : to, edges[i], trace[0].Start);
             to.Append(']');
         }
         if (node.HiddenCalls > 0) to.Append(",\"hiddenCalls\":").Append(node.HiddenCalls);
@@ -155,6 +155,7 @@ static class Json
         if (edge.Headers != 0) to.Append(",\"tHeaders\":").Append(At(edge.Headers));
         if (edge.End != 0) to.Append(",\"tEnd\":").Append(At(edge.End));
         if (edge.Status is { } status) to.Append(",\"status\":").Append(status);
+        else if (edge.Succeeded) to.Append(",\"status\":\"ok\"");
         if (edge.Error is not null) Data(to, ",\"error\":", edge.Error);
         if (edge.Rpc is not null) Text(to, ",\"rpc\":", edge.Rpc);
         if (edge.ReqBody is not null) Data(to, ",\"reqBody\":", edge.ReqBody);
@@ -179,7 +180,7 @@ static class Json
             .Append(",\n  \"transformMs\": 0,\n  \"roots\": ").Append(stats.Roots)
             .Append(",\n  \"late\": ").Append(stats.Late)
             .Append(",\n  \"orphanEdges\": ").Append(stats.OrphanEdges)
-            .Append(",\n  \"overwritten\": ").Append(stats.Overwritten)
+            .Append(",\n  \"overwritten\": 0")
             .Append(",\n  \"flushMsMax\": ").Append(Number(stats.FlushMsMax))
             .Append(",\n  \"calls\": ").Append(calls)
             .Append("\n },\n \"sites\": [");

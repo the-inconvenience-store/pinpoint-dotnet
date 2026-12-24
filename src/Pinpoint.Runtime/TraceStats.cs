@@ -10,6 +10,5 @@ sealed class TraceStats
     public int Roots;
     public int Late;
     public int OrphanEdges;
-    public int Overwritten;
     public double FlushMsMax;
 }

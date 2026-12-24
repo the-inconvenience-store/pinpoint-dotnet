@@ -12,8 +12,6 @@ sealed record Config(bool Enabled, string? App, string Out)
 {
     public double QuietMs { get; init; } = 30;
     public double MinMs { get; init; } = 5;
-    /// <summary>2^20 calls, as in the Node recorder. The memory is only touched as calls are made.</summary>
-    public int CapBits { get; init; } = 20;
     /// <summary>Whether the bodies of outgoing requests are kept. Off with <c>PINPOINT_BODIES=0</c>.</summary>
     public bool Bodies { get; init; } = true;
 

@@ -62,6 +62,7 @@ static class RedisEdge
         finally
         {
             // Last: the trace may be written as soon as it is set.
+            edge.Succeeded = true;
             edge.End = now;
         }
     }

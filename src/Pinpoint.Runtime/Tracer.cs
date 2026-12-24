@@ -75,7 +75,7 @@ public static class Tracer
     /// <summary>The method is returning <paramref name="value"/>.</summary>
     public static void Return(object? value, ref Frame frame)
     {
-        if (frame.Id != 0) Active!.SetValue(frame.Id, value);
+        if (frame.Trace is not null) Recorder.SetValue(ref frame, value);
     }
 
     /// <summary>
@@ -84,14 +84,14 @@ public static class Tracer
     /// </summary>
     public static int Threw(object error, ref Frame frame)
     {
-        if (frame.Id != 0) Active!.SetError(frame.Id, error);
+        if (frame.Trace is not null) Recorder.SetError(ref frame, error);
         return 0;
     }
 
     /// <summary>The method has been left, by returning or throwing.</summary>
     public static void Exit(ref Frame frame)
     {
-        if (frame.Id != 0) Active!.Exit(ref frame);
+        if (frame.Trace is not null) Active!.Exit(ref frame);
     }
 
     /// <summary>An async method was called. The result is kept in its state machine.</summary>
@@ -101,13 +101,13 @@ public static class Tracer
     public static void Resume(object? call, out Frame frame)
     {
         frame = default;
-        if (call is Scope scope) Active!.Resume(scope, ref frame);
+        if (call is Scope scope) Recorder.Resume(scope, ref frame);
     }
 
     /// <summary>The async method's body leaves this thread: at an await, or for good.</summary>
     public static void Suspend(ref Frame frame)
     {
-        if (frame.Id != 0) Active!.Suspend(ref frame);
+        if (frame.Trace is not null) Recorder.Suspend(ref frame);
     }
 
     /// <summary>The async method completes with <paramref name="value"/>.</summary>

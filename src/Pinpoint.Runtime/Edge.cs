@@ -10,6 +10,8 @@ sealed class Edge(string kind, string method, string url)
     public long Headers;
     public long End;
     public int? Status;
+    /// <summary>It succeeded, by something other than HTTP, which has no status code to show.</summary>
+    public bool Succeeded;
     public string? Error;
     public string? Rpc;
     public string? ReqBody;

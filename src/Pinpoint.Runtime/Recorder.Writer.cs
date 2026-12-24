@@ -13,14 +13,15 @@ sealed partial class Recorder
     /// <summary>Traces finishing together are appended together, up to about this many characters.</summary>
     const int MaxPending = 1 << 20;
     /// <summary>
-    /// A trace of this many calls gets a thread of its own. It can take seconds, in which a busy
-    /// process would overwrite the traces waiting behind it.
+    /// A trace of this many calls gets a thread of its own. It can take seconds, for which the traces
+    /// behind it need not wait.
     /// </summary>
     const int LargeTrace = 20_000;
+    const int MaxHoldUpMs = 100;
 
     readonly RuleSource rules;
     readonly Queue<Trace> quiet = new();
-    /// <summary>Closed traces whose slots will be reused soon. Written before anything else; guarded by <see cref="quiet"/>.</summary>
+    /// <summary>Closed traces that grew too large. Written before anything else, for the memory they hold; guarded by <see cref="quiet"/>.</summary>
     readonly Queue<Trace> outgrown = new();
     readonly List<Request> held = [];
     /// <summary>
@@ -33,6 +34,8 @@ sealed partial class Recorder
     int aside;
     /// <summary>The site table as of the last trace written. Copied again only when an assembly has added to it.</summary>
     Site[] table = [];
+    /// <summary>How many calls the traces written so far had.</summary>
+    long written;
     long metaDue;
     int metaSites = -1;
     long metaWritten;
@@ -127,7 +130,7 @@ sealed partial class Recorder
             var left = config.QuietMs - Clock.Ms(Clock.Now - trace.QuietAt);
             if (left <= 0)
             {
-                lock (writing) if (trace.TryCloseQuiet()) Write(trace);
+                lock (writing) if (trace.TryCloseQuiet()) Write(trace, reuse: true);
                 break;
             }
             // Nothing more is due now, so what has been written so far goes out.
@@ -169,8 +172,7 @@ sealed partial class Recorder
     /// <summary>Whether waiting longer for a trace's unfinished calls would mean never writing it.</summary>
     bool IsStuck(Trace trace, long now)
     {
-        if (Volatile.Read(ref seq) - trace.Root >= limit) return trace.Outgrown = true;
-        var age = Clock.Ms(now - slots[trace.Root & mask].Start);
+        var age = Clock.Ms(now - trace[0].Start);
         var idle = Clock.Ms(now - trace.LastActivity);
         var patience = trace.Inbound is not null || trace.IsTest ? TraceLimitMs : TraceMaxMs;
         if (trace.Startup ? startupOpen : age < patience) return false;
@@ -181,26 +183,27 @@ sealed partial class Recorder
     }
 
     /// <summary>Whether every unfinished call of a trace is waiting at an await, and none is on a thread's stack.</summary>
-    bool IsSuspended(Trace trace)
+    static bool IsSuspended(Trace trace)
     {
-        foreach (var id in Calls(trace))
+        for (var call = trace.Count - 1; call >= 0; call--)
         {
-            ref var slot = ref slots[id & mask];
-            if ((slot.Flags & Done) == 0 && ((slot.Flags & Async) == 0 || slot.Running > 0) && slot.Site > Site.Request) return false;
+            ref var slot = ref trace[call];
+            if ((Volatile.Read(ref slot.Flags) & Done) != 0 || slot.Site <= Site.Request) continue;
+            if (slot.Value is not Scope { Running: 0 }) return false;
         }
         return true;
     }
 
-    /// <summary>The trace's calls, newest first: every call after all the calls under it.</summary>
-    IEnumerable<long> Calls(Trace trace)
+    /// <summary>
+    /// Holds up a thread of the app while more calls wait to be written than should be kept in memory.
+    /// Not for long, and only while the writer has something it can write.
+    /// </summary>
+    void AwaitWriter()
     {
-        for (var id = Volatile.Read(ref trace.Tail); id != 0;)
+        for (var waited = 0; waited < MaxHoldUpMs && pool.Rented >= MaxWaiting; waited++)
         {
-            if (slots[id & mask].Id != id) yield break;
-            yield return id;
-            var previous = Volatile.Read(ref slots[id & mask].PrevInTrace);
-            for (var spin = new SpinWait(); previous < 0 && spin.Count < 100; previous = Volatile.Read(ref slots[id & mask].PrevInTrace)) spin.SpinOnce();
-            id = Math.Max(previous, 0);
+            if (IsIdle() && Volatile.Read(ref aside) == 0) return;
+            Thread.Sleep(1);
         }
     }
 
@@ -210,7 +213,7 @@ sealed partial class Recorder
         CloseStartup();
         lock (writing)
         {
-            foreach (var trace in open.Values.OrderBy(t => t.Root))
+            foreach (var trace in open.Values.OrderBy(t => t.Number))
             {
                 if (trace.Close()) Output.Try(() => Write(trace));
             }
@@ -219,7 +222,7 @@ sealed partial class Recorder
         lock (writing)
         {
             Output.Try(Append);
-            if (Volatile.Read(ref seq) > 0) Output.Try(WriteMeta);
+            if (Volatile.Read(ref traces) > 0) Output.Try(WriteMeta);
         }
     }
 
@@ -230,46 +233,53 @@ sealed partial class Recorder
         lock (sites)
         {
             metaSites = sites.Count;
-            Output.Replace($"{config.Out}.meta.json", Json.Meta(stats, Volatile.Read(ref seq), sites));
+            Output.Replace($"{config.Out}.meta.json", Json.Meta(stats, written + open.Values.Sum(t => (long)t.Count), sites));
         }
     }
 
-    /// <summary>Writes a trace that has been closed.</summary>
-    void Write(Trace trace)
+    /// <summary>Writes a trace that has been closed; <paramref name="reuse"/> when nothing in it is still running.</summary>
+    void Write(Trace trace, bool reuse = false)
     {
-        open.TryRemove(trace.Root, out _);
+        open.TryRemove(trace.Number, out _);
+        written += trace.Count;
         if (trace.Count < LargeTrace)
         {
-            WriteNow(trace);
+            WriteNow(trace, reuse);
             return;
         }
         lock (asideLock) aside++;
-        new Thread(() =>
+        var thread = new Thread(() =>
         {
-            Output.Try(() => WriteNow(trace));
+            Output.Try(() => WriteNow(trace, reuse));
             lock (asideLock)
             {
                 aside--;
                 Monitor.PulseAll(asideLock);
             }
         })
-        { IsBackground = true, Name = "pinpoint large trace" }.Start();
+        { IsBackground = true, Name = "pinpoint large trace" };
+        thread.Start();
     }
 
-    void WriteNow(Trace trace)
+    void WriteNow(Trace trace, bool reuse)
     {
         var start = Clock.Now;
-        // When the ring has wrapped, this trace's oldest slots hold other calls.
-        if (IsOverwritten(trace)) Interlocked.Increment(ref stats.Overwritten);
-        else if (Build(trace) is { } line)
+        string? line;
+        try
         {
-            lock (writing)
-            {
-                lines.Append(line).Append('\n');
-                if (lines.Length >= MaxPending) Append();
-                stats.FlushMsMax = Math.Max(stats.FlushMsMax, Clock.Round(Clock.Ms(Clock.Now - start)));
-                if (metaDue == 0) metaDue = Clock.Now + Clock.Ticks(MetaDelayMs);
-            }
+            line = Build(trace);
+        }
+        finally
+        {
+            trace.Release(reuse);
+        }
+        if (line is null) return;
+        lock (writing)
+        {
+            lines.Append(line).Append('\n');
+            if (lines.Length >= MaxPending) Append();
+            stats.FlushMsMax = Math.Max(stats.FlushMsMax, Clock.Round(Clock.Ms(Clock.Now - start)));
+            if (metaDue == 0) metaDue = Clock.Now + Clock.Ticks(MetaDelayMs);
         }
     }
 
@@ -295,46 +305,22 @@ sealed partial class Recorder
         }
     }
 
-    bool IsOverwritten(Trace trace) => Volatile.Read(ref seq) - trace.Root >= capacity;
-
     string? Build(Trace trace)
     {
-        var ids = Calls(trace).ToList();
-        // A gap in the chain (the process is exiting mid-call) would leave the root out.
-        if (ids.Count == 0 || ids[^1] != trace.Root) ids.Add(trace.Root);
+        var count = trace.Count;
         var named = Table();
-        try
+        var (rule, paused) = rules.For(trace.Inbound, fn => Named(trace, count, named, fn).Count > 0);
+        if (paused) return null;
+        double keepMs = config.MinMs;
+        if (rule is not null)
         {
-            var (rule, paused) = rules.For(trace.Inbound, fn => Named(ids, named, fn).Count > 0);
-            if (paused) return null;
-            double keepMs = config.MinMs;
-            if (rule is not null)
-            {
-                if (rule.MinMs is { } min) keepMs = min;
-                if (rule.Fn is not null) ForceUnder(ids, Named(ids, named, rule.Fn));
-                else if (rule.MinMs is null && rule.Full) keepMs = double.NegativeInfinity;
-            }
-            var tree = new TreeBuilder(slots, mask, named, trace, keepMs, openAll: rule is not null);
-            tree.Build(ids);
-            if (IsOverwritten(trace)) throw new InvalidDataException("overwritten");
-            return Json.Record(trace, config.App, ids.Count, rule is null ? null : Detail(rule, keepMs), tree);
+            if (rule.MinMs is { } min) keepMs = min;
+            if (rule.Fn is not null) ForceUnder(trace, count, Named(trace, count, named, rule.Fn));
+            else if (rule.MinMs is null && rule.Full) keepMs = double.NegativeInfinity;
         }
-        catch (InvalidDataException) when (IsOverwritten(trace))
-        {
-            Interlocked.Increment(ref stats.Overwritten);
-            return null;
-        }
-        finally
-        {
-            foreach (var id in ids)
-            {
-                ref var slot = ref slots[id & mask];
-                if (slot.Id != id) continue;
-                slot.Args = null;
-                slot.Value = null;
-                slot.Flags |= Written;
-            }
-        }
+        var tree = new TreeBuilder(named, trace, keepMs, openAll: rule is not null);
+        tree.Build(count);
+        return Json.Record(trace, config.App, count, rule is null ? null : Detail(rule, keepMs), tree);
     }
 
     static string Detail(DetailRule rule, double keepMs)
@@ -343,21 +329,21 @@ sealed partial class Recorder
         return double.IsNegativeInfinity(keepMs) ? "full" : $"min:{Json.Number(keepMs)}ms";
     }
 
-    HashSet<long> Named(List<long> ids, Site[] sites, string fn)
+    static HashSet<int> Named(Trace trace, int count, Site[] sites, string fn)
     {
         var wanted = new HashSet<int>();
         for (var i = 0; i < sites.Length; i++) if (sites[i].Matches(fn)) wanted.Add(i);
-        var found = new HashSet<long>();
-        if (wanted.Count > 0) foreach (var id in ids) if (wanted.Contains(slots[id & mask].Site)) found.Add(id);
+        var found = new HashSet<int>();
+        if (wanted.Count > 0) for (var call = 0; call < count; call++) if (wanted.Contains(trace[call].Site)) found.Add(call);
         return found;
     }
 
-    void ForceUnder(List<long> ids, HashSet<long> named)
+    static void ForceUnder(Trace trace, int count, HashSet<int> named)
     {
-        for (var i = ids.Count - 1; i >= 0; i--)
+        for (var call = 0; call < count; call++)
         {
-            ref var slot = ref slots[ids[i] & mask];
-            if (named.Contains(ids[i]) || (slot.Parent != 0 && (slots[slot.Parent & mask].Flags & Force) != 0)) slot.Flags |= Force;
+            ref var slot = ref trace[call];
+            if (named.Contains(call) || (slot.Parent >= 0 && (trace[slot.Parent].Marks & Force) != 0)) slot.Marks |= Force;
         }
     }
 }

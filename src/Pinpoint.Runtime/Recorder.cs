@@ -4,7 +4,7 @@ using static Pinpoint.Runtime.SlotFlags;
 namespace Pinpoint.Runtime;
 
 /// <summary>
-/// Records calls into a fixed ring of slots and hands finished traces to a writer thread. Values are
+/// Records calls in the trace they belong to and hands finished traces to a writer thread. Values are
 /// kept by reference and described when their trace is written, so entering a call costs a slot and
 /// the argument array.
 /// </summary>
@@ -34,14 +34,24 @@ sealed partial class Recorder
     /// </summary>
     const double TraceLimitMs = 60_000;
 
+    /// <summary>How many calls a trace can have before it is written as it stands.</summary>
+    const int MaxCalls = 786_432;
+    /// <summary>
+    /// How many calls can wait to be written. Above that, threads that go on calling are held up while the
+    /// writer catches up, which keeps memory bounded without losing any.
+    /// </summary>
+    const long MaxWaiting = 1 << 20;
+
     [ThreadStatic] static ThreadState? threadState;
     static readonly AsyncLocal<Scope?> Context = new();
 
     sealed class ThreadState
     {
-        /// <summary>The innermost woven call on this thread's stack.</summary>
-        public long Call;
+        /// <summary>The trace of the innermost woven call on this thread's stack, and that call.</summary>
         public Trace? Trace;
+        public int Call;
+        /// <summary>That call is an async method that has completed, though its body has not returned yet.</summary>
+        public bool Ended;
         /// <summary>
         /// The async context that call runs in. When the context is another one now, a library has
         /// switched to other work on this stack (an inlined continuation, say) and the context decides.
@@ -54,15 +64,11 @@ sealed partial class Recorder
     readonly Config config;
     readonly List<Site> sites;
     readonly TraceStats stats;
-    readonly long capacity;
-    readonly long mask;
-    /// <summary>How many calls after its root a trace is written early, to leave the writer time before its slots are reused.</summary>
-    readonly long limit;
-    readonly Slot[] slots;
+    readonly SlotPool pool = new();
     readonly long loaded = Clock.Now;
     readonly ConcurrentDictionary<long, Trace> open = new();
     readonly object startupLock = new();
-    long seq;
+    long traces;
     volatile bool startupOpen = true;
     Trace? startup;
 
@@ -74,10 +80,6 @@ sealed partial class Recorder
         this.config = config;
         this.sites = sites;
         this.stats = stats;
-        capacity = 1L << config.CapBits;
-        mask = capacity - 1;
-        limit = capacity / 4 * 3;
-        slots = new Slot[capacity];
         rules = new RuleSource(config.Out, config.App);
         StartWriter();
     }
@@ -86,227 +88,226 @@ sealed partial class Recorder
     {
         var thread = CurrentThread;
         var scope = Context.Value;
-        var id = Open(site, args, 0, flags, thread, scope, out var trace, out var isRoot);
-        if (id == 0) return;
-        frame.Id = id;
+        var trace = Find(thread, scope, flags, outlives: false, out var parent, out var joined);
+        if (trace is null) return;
+        var call = Fill(trace, parent, site, args, Undefined.Value, Entered);
         frame.Trace = trace;
-        frame.PrevCall = thread.Call;
+        frame.Call = call;
+        frame.Joined = joined;
         frame.PrevTrace = thread.Trace;
+        frame.PrevCall = thread.Call;
         frame.PrevScope = thread.Scope;
-        if (isRoot || (flags & Tracer.FlagScope) != 0)
+        frame.PrevEnded = thread.Ended;
+        if (parent < 0 || (flags & Tracer.FlagScope) != 0)
         {
             frame.SetScope = true;
             frame.SavedScope = scope;
-            Context.Value = scope = new Scope(id, trace, scope?.Request);
+            Context.Value = scope = new Scope(call, trace, scope?.Request);
         }
-        thread.Call = id;
         thread.Trace = trace;
+        thread.Call = call;
         thread.Scope = scope;
+        thread.Ended = false;
     }
 
     public void Exit(ref Frame frame)
     {
-        var thread = CurrentThread;
-        thread.Call = frame.PrevCall;
-        thread.Trace = frame.PrevTrace;
-        thread.Scope = frame.PrevScope;
+        Restore(ref frame);
         if (frame.SetScope) Context.Value = frame.SavedScope;
-        Finish(frame.Id, frame.Trace!);
+        Finish(frame.Trace!, frame.Call, frame.Joined);
+    }
+
+    static void Restore(ref Frame frame)
+    {
+        var thread = CurrentThread;
+        thread.Trace = frame.PrevTrace;
+        thread.Call = frame.PrevCall;
+        thread.Scope = frame.PrevScope;
+        thread.Ended = frame.PrevEnded;
     }
 
     public Scope? EnterAsync(int site, object?[] args, int flags)
     {
         var scope = Context.Value;
-        var id = Open(site, args, Async, flags, CurrentThread, scope, out var trace, out _);
-        return id == 0 ? null : new Scope(id, trace, scope?.Request);
+        var trace = Find(CurrentThread, scope, flags, outlives: true, out var parent, out _);
+        if (trace is null) return null;
+        var call = trace.Add();
+        var own = new Scope(call, trace, scope?.Request);
+        Fill(trace, call, parent, site, args, own, Entered | Async);
+        return own;
     }
 
-    public void Resume(Scope call, ref Frame frame)
+    public static void Resume(Scope call, ref Frame frame)
     {
         var thread = CurrentThread;
-        frame.Id = call.Call;
         frame.Trace = call.Trace;
-        frame.PrevCall = thread.Call;
+        frame.Call = call.Call;
+        frame.SavedScope = call;
         frame.PrevTrace = thread.Trace;
+        frame.PrevCall = thread.Call;
         frame.PrevScope = thread.Scope;
+        frame.PrevEnded = thread.Ended;
         // Only the first time: the runtime carries it over every await, and puts the caller's back.
         if (!ReferenceEquals(Context.Value, call)) Context.Value = call;
-        thread.Call = call.Call;
         thread.Trace = call.Trace;
+        thread.Call = call.Call;
         thread.Scope = call;
-        ref var slot = ref slots[call.Call & mask];
-        if (slot.Id == call.Call) Interlocked.Increment(ref slot.Running);
+        thread.Ended = false;
+        Interlocked.Increment(ref call.Running);
         call.Trace!.LastActivity = Clock.Now;
     }
 
-    public void Suspend(ref Frame frame)
+    public static void Suspend(ref Frame frame)
     {
-        var thread = CurrentThread;
-        thread.Call = frame.PrevCall;
-        thread.Trace = frame.PrevTrace;
-        thread.Scope = frame.PrevScope;
-        ref var slot = ref slots[frame.Id & mask];
-        if (slot.Id == frame.Id) Interlocked.Decrement(ref slot.Running);
+        Restore(ref frame);
+        Interlocked.Decrement(ref frame.SavedScope!.Running);
         frame.Trace!.LastActivity = Clock.Now;
     }
 
     public void AsyncDone(Scope call, object? value, bool threw)
     {
-        if (threw) SetError(call.Call, value);
-        else SetValue(call.Call, value);
-        Finish(call.Call, call.Trace!);
+        var thread = CurrentThread;
+        if (ReferenceEquals(thread.Scope, call)) thread.Ended = true;
+        ref var slot = ref call.Trace![call.Call];
+        slot.Value = value;
+        if (threw) slot.Flags |= Threw;
+        Finish(call.Trace, call.Call, joined: true);
     }
 
-    public void SetValue(long id, object? value)
-    {
-        ref var slot = ref slots[id & mask];
-        if (slot.Id == id) slot.Value = value;
-    }
+    public static void SetValue(ref Frame frame, object? value) => frame.Trace![frame.Call].Value = value;
 
-    public void SetError(long id, object? error)
+    public static void SetError(ref Frame frame, object? error)
     {
-        ref var slot = ref slots[id & mask];
-        if (slot.Id != id) return;
+        ref var slot = ref frame.Trace![frame.Call];
         slot.Value = error;
         slot.Flags |= Threw;
     }
 
-    void Finish(long id, Trace trace)
+    void Finish(Trace trace, int call, bool joined)
     {
         var now = Clock.Now;
-        ref var slot = ref slots[id & mask];
-        if (slot.Id == id)
-        {
-            slot.End = now;
-            slot.Flags |= Done;
-        }
+        ref var slot = ref trace[call];
+        slot.End = now;
+        Volatile.Write(ref slot.Flags, slot.Flags | Done);
         trace.LastActivity = now;
-        if (trace.Leave()) Enqueue(trace);
+        if (joined && trace.Leave()) Enqueue(trace);
     }
 
     /// <summary>
-    /// Records a new call under whatever called it, or as the root of a new trace. Returns 0 when it is
-    /// not to be recorded.
+    /// The trace a new call belongs to and the call it is under, which is -1 for the root of a new trace.
+    /// Null when it is not to be recorded. A call that ends before the one it is inside does not have to
+    /// be counted as running (<paramref name="joined"/>): that one already is.
     /// </summary>
-    long Open(int site, object?[] args, int slotFlags, int flags, ThreadState thread, Scope? scope, out Trace? trace, out bool isRoot)
+    Trace? Find(ThreadState thread, Scope? scope, int flags, bool outlives, out int parent, out bool joined)
     {
-        long parent = 0;
-        Trace? joined = null;
-        if (thread.Call != 0 && ReferenceEquals(thread.Scope, scope))
+        parent = -1;
+        joined = true;
+        Trace? trace;
+        if (thread.Trace is { } current && ReferenceEquals(thread.Scope, scope))
         {
+            trace = current;
             parent = thread.Call;
-            joined = thread.Trace;
-        }
-        else if (scope is not null)
-        {
-            parent = scope.Call;
-            joined = scope.Trace;
-        }
-        if (joined is not null && !Join(joined))
-        {
-            if (joined.Outgrown && ReferenceEquals(joined, thread.Trace))
+            if (trace.Count >= MaxCalls) Outgrow(trace);
+            if (!outlives && !thread.Ended && !trace.IsClosed)
             {
-                trace = null;
-                isRoot = false;
-                return 0;
+                joined = false;
+                return trace;
             }
+        }
+        else
+        {
+            trace = scope?.Trace;
+            if (trace is not null)
+            {
+                parent = scope!.Call;
+                if (trace.Count >= MaxCalls) Outgrow(trace);
+            }
+        }
+        if (trace is not null)
+        {
+            if (trace.TryJoin()) return trace;
+            if (trace.Outgrown && ReferenceEquals(trace, thread.Trace)) return null;
             // Work that outlives the trace it was set up in (a timer, a queue consumer) is new work.
-            joined = null;
             Interlocked.Increment(ref stats.Late);
         }
-        if (joined is null && scope?.Request is { } request) joined = JoinRequest(request, out parent);
-        if (joined is null && startupOpen)
+        return Elsewhere(scope, flags, out parent);
+    }
+
+    /// <summary>A trace for a call that nothing recorded is calling: the request's, startup's or its own.</summary>
+    Trace Elsewhere(Scope? scope, int flags, out int parent)
+    {
+        parent = 0;
+        if (scope?.Request is { } request && JoinRequest(request) is { } handling) return handling;
+        if (startupOpen)
         {
             if ((flags & Tracer.FlagTest) != 0) CloseStartup();
-            else joined = JoinStartup(out parent);
+            else if (JoinStartup() is { } starting) return starting;
         }
-        isRoot = joined is null;
-        var id = Interlocked.Increment(ref seq);
-        if (joined is null)
-        {
-            parent = 0;
-            joined = OpenTrace(id, null);
-            joined.IsTest = (flags & Tracer.FlagTest) != 0;
-        }
-        trace = joined;
-        Fill(id, parent, site, args, slotFlags, trace);
-        return id;
-    }
-
-    bool Join(Trace trace)
-    {
-        if (Volatile.Read(ref seq) - trace.Root >= limit) Outgrow(trace);
-        return trace.TryJoin();
-    }
-
-    /// <summary>A new trace with one running call: its root.</summary>
-    Trace OpenTrace(long root, Inbound? inbound)
-    {
-        var trace = new Trace(root, inbound);
-        trace.TryJoin();
-        Interlocked.Increment(ref stats.Roots);
-        open[root] = trace;
+        parent = -1;
+        var trace = OpenTrace(null);
+        trace.IsTest = (flags & Tracer.FlagTest) != 0;
         return trace;
     }
 
-    void Fill(long id, long parent, int site, object?[] args, int flags, Trace trace)
+    /// <summary>A new trace with one running call: its root, which the caller fills in.</summary>
+    Trace OpenTrace(Inbound? inbound)
     {
-        ref var slot = ref slots[id & mask];
-        if (slot.Id != 0 && (slot.Flags & (Done | Written)) == 0) Interlocked.Increment(ref stats.Overwritten);
-        slot.Id = id;
-        slot.Parent = parent;
-        slot.Args = args;
-        slot.Value = Undefined.Value;
-        slot.Site = site;
-        slot.Flags = flags;
-        slot.Running = 0;
-        slot.Hidden = 0;
-        slot.End = 0;
-        slot.Start = trace.LastActivity = Clock.Now;
-        slot.PrevInTrace = -1;
-        trace.Count++;
-        // A parent is linked before its children can be, so walking back from the tail meets every
-        // call after all the calls under it.
-        Volatile.Write(ref slot.PrevInTrace, Interlocked.Exchange(ref trace.Tail, id));
+        if (pool.Rented >= MaxWaiting) AwaitWriter();
+        var trace = new Trace(Interlocked.Increment(ref traces), inbound, pool);
+        trace.TryJoin();
+        Interlocked.Increment(ref stats.Roots);
+        open[trace.Number] = trace;
+        return trace;
     }
 
-    Trace? JoinRequest(Request request, out long parent)
+    int Fill(Trace trace, int parent, int site, object?[] args, object? value, int flags)
+    {
+        var call = trace.Add();
+        Fill(trace, call, parent, site, args, value, flags);
+        return call;
+    }
+
+    void Fill(Trace trace, int call, int parent, int site, object?[] args, object? value, int flags)
+    {
+        if (call % SlotPool.ChunkSize == SlotPool.FirstSize && pool.Rented >= MaxWaiting) AwaitWriter();
+        ref var slot = ref trace[call];
+        slot.Args = args;
+        slot.Value = value;
+        slot.Parent = parent;
+        slot.Site = site;
+        slot.Start = trace.LastActivity = Clock.Now;
+        Volatile.Write(ref slot.Flags, flags);
+    }
+
+    Trace? JoinRequest(Request request)
     {
         lock (request)
         {
-            parent = 0;
             if (request.Done && request.Trace is null) return null;
             if (request.Trace is null)
             {
-                var id = Interlocked.Increment(ref seq);
-                request.Trace = OpenTrace(id, request.Info);
+                request.Trace = OpenTrace(request.Info);
                 request.Held = true;
-                Fill(id, 0, Site.Request, [], 0, request.Trace);
-                slots[id & mask].Start = request.Start;
+                Fill(request.Trace, -1, Site.Request, [], Undefined.Value, Entered);
+                request.Trace[0].Start = request.Start;
                 lock (held) held.Add(request);
             }
-            if (request.Done || !request.Trace.TryJoin()) return null;
-            parent = request.Trace.Root;
-            return request.Trace;
+            return !request.Done && request.Trace.TryJoin() ? request.Trace : null;
         }
     }
 
-    Trace? JoinStartup(out long parent)
+    Trace? JoinStartup()
     {
         lock (startupLock)
         {
-            parent = 0;
             if (!startupOpen) return null;
             if (startup is null)
             {
-                var id = Interlocked.Increment(ref seq);
-                startup = OpenTrace(id, null);
+                startup = OpenTrace(null);
                 startup.Startup = true;
-                Fill(id, 0, Site.Startup, [], 0, startup);
+                Fill(startup, -1, Site.Startup, [], Undefined.Value, Entered);
             }
-            if (!startup.TryJoin()) return null;
-            parent = startup.Root;
-            return startup;
+            return startup.TryJoin() ? startup : null;
         }
     }
 
@@ -316,7 +317,7 @@ sealed partial class Recorder
         {
             if (!startupOpen) return;
             startupOpen = false;
-            if (startup is not null) Finish(startup.Root, startup);
+            if (startup is not null) Finish(startup, 0, joined: true);
         }
     }
 
@@ -346,7 +347,7 @@ sealed partial class Recorder
         {
             if (!request.Held) return;
             request.Held = false;
-            Finish(request.Trace!.Root, request.Trace);
+            Finish(request.Trace!, 0, joined: true);
         }
     }
 
@@ -355,7 +356,7 @@ sealed partial class Recorder
     {
         var scope = Context.Value;
         var thread = threadState;
-        var (call, trace) = thread is { Call: not 0 } && ReferenceEquals(thread.Scope, scope) ? (thread.Call, thread.Trace) : (scope?.Call ?? 0, scope?.Trace);
+        var (call, trace) = thread is { Trace: not null } && ReferenceEquals(thread.Scope, scope) ? (thread.Call, thread.Trace) : (scope?.Call ?? 0, scope?.Trace);
         if (trace is null || trace.IsClosed)
         {
             Interlocked.Increment(ref stats.OrphanEdges);

@@ -30,7 +30,7 @@ Needs the .NET 10 SDK to build and Node.js for the CLI. Traces hold what the app
 | --- | --- |
 | `Pinpoint.Weaver` | An MSBuild task that runs after the compiler and rewrites the assembly in `obj/` with Mono.Cecil. Each method reports its arguments, its result or exception, and its end. So does each call to StackExchange.Redis. |
 | `Pinpoint.StartupHook` | Loaded before `Main` through `DOTNET_STARTUP_HOOKS`. Turns recording on and listens to the framework's `DiagnosticListener`s for incoming requests, `HttpClient` calls and SQL commands. |
-| `Pinpoint.Runtime` | Keeps calls in a ring of 2^20 slots, follows them across `await` and threads, and writes `traces.jsonl`, `traces.jsonl.meta.json` and reads `traces.jsonl.control.json`. |
+| `Pinpoint.Runtime` | Keeps the calls of each trace until it is written, follows them across `await` and threads, and writes `traces.jsonl`, `traces.jsonl.meta.json` and reads `traces.jsonl.control.json`. |
 
 A woven app started without the startup hook records nothing and behaves as before.
 
@@ -144,8 +144,8 @@ Limits worth knowing:
 
 - Listening for requests makes ASP.NET Core and `HttpClient` create an `Activity` for each, so outgoing requests carry a `traceparent` header even where nothing else had turned that on.
 - A background trace older than five seconds in which nothing happens for a second (five, if a thread is blocked in it) is written with its unfinished calls marked `[still running]`; what happens later is a new trace. Requests and tests get a minute.
-- A trace that reaches three quarters of a million calls, or that long after its start in a busy process, is written as it stands. What it goes on to call is not recorded.
-- A process making millions of calls a second can reuse a trace's slots before it is written. That trace is lost, and counted as `overwritten` in `traces.jsonl.meta.json`.
+- A trace that reaches three quarters of a million calls is written as it stands. What it goes on to call is not recorded.
+- When a million calls are waiting to be written, threads that go on making calls are held up while the writer catches up. Nothing is lost, but the app slows down.
 - The full values in one trace stop at about 8 million characters. Calls after that keep the short form.
 - A recorded call costs a few hundred nanoseconds. Async calls cost about a microsecond.
 
