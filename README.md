@@ -4,7 +4,8 @@ Records what a .NET app does, call by call, with no change to its source or proj
 
 ```sh
 git clone https://github.com/the-inconvenience-store/pinpoint-dotnet
-export PATH="$PWD/pinpoint-dotnet:$PATH"
+dotnet pack pinpoint-dotnet/src/Pinpoint.Tool
+dotnet tool install --global --add-source pinpoint-dotnet/artifacts pinpoint-dotnet
 
 cd your-app
 pinpoint-dotnet dotnet run        # or: pinpoint-dotnet dotnet test
@@ -36,21 +37,21 @@ A woven app started without the startup hook records nothing and behaves as befo
 
 ### Without the launcher
 
-`pinpoint-dotnet` builds this repository once (`build.sh`, into `artifacts/pinpoint`) and sets two variables. Where a script does not fit, set them yourself:
+All `pinpoint-dotnet` does is set two variables. Where a command does not fit, set them yourself. `pinpoint-dotnet --path` prints the directory both files are in:
 
 ```sh
 # when building
-export CustomAfterMicrosoftCommonTargets=/path/to/artifacts/pinpoint/Pinpoint.targets
+export CustomAfterMicrosoftCommonTargets="$(pinpoint-dotnet --path)/Pinpoint.targets"
 # when running
-export DOTNET_STARTUP_HOOKS=/path/to/artifacts/pinpoint/Pinpoint.StartupHook.dll
+export DOTNET_STARTUP_HOOKS="$(pinpoint-dotnet --path)/Pinpoint.StartupHook.dll"
 ```
 
 ### In Docker
 
-The image has to be built with the weaver on, which needs no change to its Dockerfile: BuildKit can put another image in the place of the SDK image it names. Make one that has the weaver, from this repository after `./build.sh`:
+The image has to be built with the weaver on, which needs no change to its Dockerfile: BuildKit can put another image in the place of the SDK image it names. Make one that has the weaver:
 
 ```sh
-docker build -t pinpoint-sdk -f - artifacts/pinpoint <<'EOF'
+docker build -t pinpoint-sdk -f - "$(pinpoint-dotnet --path)" <<'EOF'
 FROM mcr.microsoft.com/dotnet/sdk:10.0
 COPY . /pinpoint
 RUN echo '{"root":"/src"}' > /pinpoint/pinpoint.json
@@ -67,7 +68,7 @@ docker build -t your-app --build-context mcr.microsoft.com/dotnet/sdk:10.0=docke
 Run it with the startup hook and a directory for the traces, which the container's user must be able to write to:
 
 ```sh
-docker run -v "$PWD/artifacts/pinpoint:/pinpoint:ro" -v "$PWD/.pinpoint:/traces" \
+docker run -v "$(pinpoint-dotnet --path):/pinpoint:ro" -v "$PWD/.pinpoint:/traces" \
   -e DOTNET_STARTUP_HOOKS=/pinpoint/Pinpoint.StartupHook.dll -e PINPOINT_OUT=/traces/traces.jsonl your-app
 npx usepinpoint list --file .pinpoint/traces.jsonl
 ```
@@ -81,7 +82,7 @@ services:
       additional_contexts:
         mcr.microsoft.com/dotnet/sdk:10.0: docker-image://pinpoint-sdk
     volumes:
-      - /path/to/artifacts/pinpoint:/pinpoint:ro
+      - /what/pinpoint-dotnet/--path/prints:/pinpoint:ro
       - ./.pinpoint:/traces
     environment:
       DOTNET_STARTUP_HOOKS: /pinpoint/Pinpoint.StartupHook.dll
@@ -154,6 +155,12 @@ Limits worth knowing:
 - The full values in one trace stop at about 8 million characters. Calls after that keep the short form.
 - A recorded call costs a few hundred nanoseconds. Async calls cost about a microsecond.
 
+### Where it runs
+
+On macOS and Linux, and on Windows as far as could be checked without one: the code that only runs there is tested, but on a Mac.
+
+Single-file and ReadyToRun apps are recorded. Trimmed and Native AOT apps build and run as they would without the weaver, but are not recorded: .NET leaves startup hooks out of them.
+
 The hook and runtime are built for `net8.0`: `DOTNET_STARTUP_HOOKS` reaches every .NET process started from the shell, and a hook built for `net10.0` would stop the older ones from starting. .NET 7 and earlier processes cannot start with it.
 
 ## Development
@@ -162,7 +169,7 @@ The hook and runtime are built for `net8.0`: `DOTNET_STARTUP_HOOKS` reaches ever
 git config core.hooksPath .githooks  # once in each clone
 dotnet build                         # analyzers on, warnings are errors
 dotnet test tests/Pinpoint.Tests     # weaves tests/Pinpoint.Fixtures and compares it with the original
-./build.sh                           # artifacts/pinpoint, what the launcher uses
+dotnet pack src/Pinpoint.Tool        # the tool, in artifacts
 ```
 
 The hooks check what is staged, in a copy under `.git`: `pre-commit` builds what the staged files affect and stops on any finding, `pre-push` runs the tests. Names that must not be published can be listed in `.git/info/private-names`, one regular expression to a line; a commit that holds one is stopped.
@@ -170,7 +177,7 @@ The hooks check what is staged, in a copy under `.git`: `pre-commit` builds what
 `samples/Shop` is a small web app to try it on:
 
 ```sh
-ASPNETCORE_URLS=http://127.0.0.1:5080 ./pinpoint-dotnet dotnet run --project samples/Shop
+ASPNETCORE_URLS=http://127.0.0.1:5080 pinpoint-dotnet dotnet run --project samples/Shop
 curl 'http://127.0.0.1:5080/orders/mug/quote?quantity=9'
 ```
 

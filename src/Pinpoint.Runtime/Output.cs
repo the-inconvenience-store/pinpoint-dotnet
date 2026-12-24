@@ -22,7 +22,8 @@ static partial class Output
         else AppendUnix(path, bytes);
     }
 
-    static void AppendShared(string path, byte[] bytes)
+    /// <summary>For Windows, where a file opened for appending is not written to at its end by several processes.</summary>
+    internal static void AppendShared(string path, byte[] bytes)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         var attempt = 0;

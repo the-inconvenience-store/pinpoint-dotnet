@@ -6,6 +6,7 @@
   <Folder Name="/src/">
     <Project Path="src/Pinpoint.Runtime/Pinpoint.Runtime.csproj" />
     <Project Path="src/Pinpoint.StartupHook/Pinpoint.StartupHook.csproj" />
+    <Project Path="src/Pinpoint.Tool/Pinpoint.Tool.csproj" />
     <Project Path="src/Pinpoint.Weaver/Pinpoint.Weaver.csproj" />
   </Folder>
   <Folder Name="/tests/">

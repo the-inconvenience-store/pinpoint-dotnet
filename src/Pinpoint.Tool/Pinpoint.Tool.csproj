@@ -1,0 +1,34 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>$(PinpointTargetFramework)</TargetFramework>
+    <RollForward>Major</RollForward>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <PackAsTool>true</PackAsTool>
+    <PackageId>pinpoint-dotnet</PackageId>
+    <ToolCommandName>pinpoint-dotnet</ToolCommandName>
+    <AssemblyName>pinpoint-dotnet</AssemblyName>
+    <RootNamespace>Pinpoint.Tool</RootNamespace>
+    <PackageOutputPath>$(MSBuildThisFileDirectory)../../artifacts</PackageOutputPath>
+    <Description>Records what a .NET app does, call by call, in Pinpoint's trace format.</Description>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <Authors>the-inconvenience-store</Authors>
+    <!-- Everything a traced process needs, in one directory. -->
+    <PinpointFiles>$(MSBuildThisFileDirectory)../../artifacts/pinpoint/</PinpointFiles>
+  </PropertyGroup>
+  <ItemGroup>
+    <None Include="../../README.md" Pack="true" PackagePath="" Visible="false" />
+    <InternalsVisibleTo Include="Pinpoint.Tests" />
+    <Part Include="../Pinpoint.Weaver/Pinpoint.Weaver.csproj;../Pinpoint.StartupHook/Pinpoint.StartupHook.csproj" />
+  </ItemGroup>
+
+  <Target Name="CollectFiles" AfterTargets="ComputeResolvedFilesToPublishList">
+    <RemoveDir Directories="$(PinpointFiles)" />
+    <MSBuild Projects="@(Part)" Targets="Restore;Publish" Properties="Configuration=$(Configuration);PublishDir=$(PinpointFiles);PublishDocumentationFiles=false;MSBuildRestoreSessionId=pinpoint" RemoveProperties="OutputPath;OutDir;NoBuild" />
+    <ItemGroup>
+      <_File Include="$(PinpointFiles)**" />
+      <ResolvedFileToPublish Include="@(_File)" RelativePath="pinpoint/%(RecursiveDir)%(Filename)%(Extension)" CopyToPublishDirectory="Always" />
+    </ItemGroup>
+  </Target>
+</Project>

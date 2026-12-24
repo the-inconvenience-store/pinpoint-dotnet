@@ -170,6 +170,9 @@
           "xunit.extensibility.core": "[2.9.3]"
         }
       },
+      "pinpoint-dotnet": {
+        "type": "Project"
+      },
       "pinpoint.fixtures": {
         "type": "Project",
         "dependencies": {

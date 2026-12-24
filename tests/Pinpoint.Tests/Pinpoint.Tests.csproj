@@ -10,6 +10,7 @@
     <PackageReference Include="xunit" />
     <PackageReference Include="xunit.runner.visualstudio" PrivateAssets="all" />
     <ProjectReference Include="../../src/Pinpoint.Runtime/Pinpoint.Runtime.csproj" />
+    <ProjectReference Include="../../src/Pinpoint.Tool/Pinpoint.Tool.csproj" />
     <ProjectReference Include="../../src/Pinpoint.Weaver/Pinpoint.Weaver.csproj" />
     <!-- Not referenced as code: the tests weave a copy of it and load that. -->
     <ProjectReference Include="../Pinpoint.Fixtures/Pinpoint.Fixtures.csproj" />
