@@ -14,4 +14,6 @@ sealed class Edge(string kind, string method, string url)
     public string? Rpc;
     public string? ReqBody;
     public string? ResBody;
+    /// <summary>Whether what comes back is to be described.</summary>
+    public bool KeepsResponse;
 }

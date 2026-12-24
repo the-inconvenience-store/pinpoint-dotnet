@@ -11,6 +11,8 @@ sealed class MethodWeaver(RuntimeApi api, FieldReference firstSite, Instruction 
     public const int FlagScope = 1, FlagTest = 2;
     const string CallField = "<>pinpoint";
 
+    readonly Boxing boxing = new(api);
+
     /// <summary>
     /// <code>
     /// Enter(site, args, flags, out frame);
@@ -38,7 +40,7 @@ sealed class MethodWeaver(RuntimeApi api, FieldReference firstSite, Instruction 
         var end = returns is null ? Instruction.Create(OpCodes.Ret) : Instruction.Create(OpCodes.Ldloc, returns);
         List<Instruction> done = returns is null
             ? [Instruction.Create(OpCodes.Leave, end)]
-            : [.. LoadBoxed(Instruction.Create(OpCodes.Ldloc, returns), method.ReturnType), Instruction.Create(OpCodes.Ldloca, frame), Instruction.Create(OpCodes.Call, api.Return), Instruction.Create(OpCodes.Leave, end)];
+            : [.. boxing.Load(Instruction.Create(OpCodes.Ldloc, returns), method.ReturnType), Instruction.Create(OpCodes.Ldloca, frame), Instruction.Create(OpCodes.Call, api.Return), Instruction.Create(OpCodes.Leave, end)];
         foreach (var ret in body.Instructions.Where(i => i.OpCode.Code == Code.Ret).ToList())
         {
             if (returns is null) Become(ret, OpCodes.Br, done[0]);
@@ -120,7 +122,7 @@ sealed class MethodWeaver(RuntimeApi api, FieldReference firstSite, Instruction 
             var called = (MethodReference)at.Operand;
             if (called.Parameters.Count == 0) InsertBefore(il, at, [.. LoadCall(), Instruction.Create(OpCodes.Call, api.AsyncDone)]);
             else if (string.Equals(called.Name, "SetException", StringComparison.Ordinal)) InsertBefore(il, at, [Instruction.Create(OpCodes.Dup), .. LoadCall(), Instruction.Create(OpCodes.Call, api.AsyncThrew)]);
-            else InsertBefore(il, at, [.. LoadBoxed(Instruction.Create(OpCodes.Dup), ArgumentType(called)), .. LoadCall(), Instruction.Create(OpCodes.Call, api.AsyncReturn)]);
+            else InsertBefore(il, at, [.. boxing.Load(Instruction.Create(OpCodes.Dup), ArgumentType(called)), .. LoadCall(), Instruction.Create(OpCodes.Call, api.AsyncReturn)]);
         }
         foreach (var ret in body.Instructions.Where(i => i.OpCode.Code == Code.Ret).ToList())
         {
@@ -154,48 +156,13 @@ sealed class MethodWeaver(RuntimeApi api, FieldReference firstSite, Instruction 
             load.Add(Instruction.Create(OpCodes.Dup));
             load.Add(Instruction.Create(OpCodes.Ldc_I4, parameter.Index));
             // An out parameter has no value yet, whatever its storage happens to hold.
-            if (parameter.IsOut && !parameter.IsIn && Plain(parameter.ParameterType).IsByReference) load.AddRange(Describe("<out>"));
-            else load.AddRange(LoadBoxed(Instruction.Create(OpCodes.Ldarg, parameter), parameter.ParameterType));
+            if (parameter.IsOut && !parameter.IsIn && Boxing.Plain(parameter.ParameterType).IsByReference) load.AddRange(boxing.Describe("<out>"));
+            else load.AddRange(boxing.Load(Instruction.Create(OpCodes.Ldarg, parameter), parameter.ParameterType));
             load.Add(Instruction.Create(OpCodes.Stelem_Ref));
         }
         load.Add(Instruction.Create(OpCodes.Ldc_I4, flags));
         return load;
     }
-
-    List<Instruction> Describe(string text) => [Instruction.Create(OpCodes.Ldstr, text), Instruction.Create(OpCodes.Call, api.Unboxable)];
-
-    /// <summary>Loads a value as an object, or a description of it when it cannot be one.</summary>
-    List<Instruction> LoadBoxed(Instruction load, TypeReference type)
-    {
-        var plain = Plain(type);
-        if (plain is ByReferenceType reference)
-        {
-            var target = Plain(reference.ElementType);
-            return CanBox(target) ? [load, Instruction.Create(OpCodes.Ldobj, target), .. Box(target)] : Describe(Text(target));
-        }
-        return CanBox(plain) ? [load, .. Box(plain)] : Describe(Text(plain));
-    }
-
-    static IEnumerable<Instruction> Box(TypeReference type) => type.IsValueType || type.IsGenericParameter ? [Instruction.Create(OpCodes.Box, type)] : [];
-
-    /// <summary>A type without its modifiers (<c>modreq</c> on an <c>in</c> parameter, for one).</summary>
-    static TypeReference Plain(TypeReference type)
-    {
-        while (type is IModifierType modified) type = modified.ElementType;
-        return type;
-    }
-
-    static bool CanBox(TypeReference type)
-    {
-        const GenericParameterAttributes allowsRefStruct = (GenericParameterAttributes)0x20;
-        if (type.IsPointer || type.IsFunctionPointer || type.MetadataType == MetadataType.TypedByReference) return false;
-        if (type is GenericParameter parameter) return !parameter.Attributes.HasFlag(allowsRefStruct);
-        if (!type.IsValueType || type.IsPrimitive) return true;
-        // Not found is taken as cannot: boxing a ref struct makes the whole method invalid.
-        return ReferenceResolver.Find(type) is { } found && !found.CustomAttributes.Any(a => string.Equals(a.AttributeType.FullName, "System.Runtime.CompilerServices.IsByRefLikeAttribute", StringComparison.Ordinal));
-    }
-
-    static string Text(TypeReference type) => type.IsPointer ? "Pointer{…}" : $"{type.Name.Split('`')[0]}{{…}}";
 
     static VariableDefinition Local(MethodBody body, TypeReference type)
     {

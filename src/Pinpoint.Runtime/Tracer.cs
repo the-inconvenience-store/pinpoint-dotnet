@@ -128,6 +128,27 @@ public static class Tracer
         if (call is Scope scope) Active!.AsyncDone(scope, error, threw: true);
     }
 
+    /// <summary>A StackExchange.Redis method is about to be called. The result stands for the call in the two methods below.</summary>
+    public static object? Calling(object? target, string method, object?[] args)
+    {
+        Edge? edge = null;
+        if (Active is { } recorder && target is not null) Output.Try(() => edge = RedisEdge.Begin(recorder, target, method, args));
+        return edge;
+    }
+
+    /// <summary>The method returned <paramref name="result"/>, which may be a task still running.</summary>
+    public static void Called(object? result, object? call)
+    {
+        if (call is Edge edge) Output.Try(() => RedisEdge.End(edge, result));
+    }
+
+    /// <summary>The method threw. Called from an exception filter, and always declines.</summary>
+    public static int CallThrew(object error, object? call)
+    {
+        if (call is Edge edge) RedisEdge.Fail(edge, error as Exception);
+        return 0;
+    }
+
     /// <summary>Stands in for a value that cannot be boxed (a Span, a pointer) or has none yet (an out parameter).</summary>
     public static object Unboxable(string type) => RefStructs.GetOrAdd(type, static t => new RefStruct(t));
 }

@@ -126,15 +126,21 @@ sealed class Preview
     string Finished(Task task, int depth)
     {
         if (depth == 0 || !task.IsCompletedSuccessfully) return "Task{…}";
+        var result = ResultOf(task);
+        return result is Undefined ? "Task{…}" : $"Task{{Result:{Render(result, depth - 1)}}}";
+    }
+
+    /// <summary>What a task that has succeeded holds; <see cref="Undefined"/> for one that holds nothing.</summary>
+    public static object? ResultOf(Task task)
+    {
         for (var type = task.GetType(); type is not null; type = type.BaseType)
         {
             if (!type.IsGenericType || type.GetGenericTypeDefinition() != typeof(Task<>)) continue;
             var result = type.GetProperty(nameof(Task<>.Result))!.GetValue(task);
             // What a plain Task is underneath.
-            if (result?.GetType().FullName is "System.Threading.Tasks.VoidTaskResult") break;
-            return $"Task{{Result:{Render(result, depth - 1)}}}";
+            return result?.GetType().FullName is "System.Threading.Tasks.VoidTaskResult" ? Undefined.Value : result;
         }
-        return "Task{…}";
+        return Undefined.Value;
     }
 
     string Error(Exception error)

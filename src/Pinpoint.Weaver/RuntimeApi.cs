@@ -26,6 +26,9 @@ sealed class RuntimeApi
     public MethodReference AsyncDone { get; }
     public MethodReference AsyncThrew { get; }
     public MethodReference Unboxable { get; }
+    public MethodReference Calling { get; }
+    public MethodReference Called { get; }
+    public MethodReference CallThrew { get; }
 
     public RuntimeApi(ModuleDefinition module)
     {
@@ -50,6 +53,9 @@ sealed class RuntimeApi
         AsyncDone = Method("AsyncDone", types.Void, types.Object);
         AsyncThrew = Method("AsyncThrew", types.Void, types.Object, types.Object);
         Unboxable = Method("Unboxable", types.Object, types.String);
+        Calling = Method("Calling", types.Object, types.Object, types.String, values);
+        Called = Method("Called", types.Void, types.Object, types.Object);
+        CallThrew = Method("CallThrew", types.Int32, types.Object, types.Object);
     }
 
     MethodReference Method(string name, TypeReference returns, params ReadOnlySpan<TypeReference> parameters)

@@ -89,10 +89,13 @@ sealed class AssemblyWeaver
 
     void WeaveAll()
     {
-        // The list is made first: weaving adds fields and a type, and an async method is two methods.
-        foreach (var method in types.SelectMany(t => t.Methods).ToList())
+        // The list is made first: weaving adds fields and types, and an async method is two methods.
+        var methods = types.SelectMany(t => t.Methods).Where(m => m.HasBody).ToList();
+        var redis = new RedisCalls(module, api);
+        foreach (var method in methods) redis.Redirect(method);
+        foreach (var method in methods)
         {
-            if (!method.HasBody || !method.HasCustomAttributes && method.DeclaringType.Name.StartsWith('<') && method.Name is "MoveNext") continue;
+            if (!method.HasCustomAttributes && method.DeclaringType.Name.StartsWith('<') && method.Name is "MoveNext") continue;
             Weave(method);
         }
     }

@@ -7,7 +7,8 @@ using static Pinpoint.Tests.WovenFixtures;
 
 namespace Pinpoint.Tests;
 
-public sealed class WeavingTests(WovenFixtures fixtures) : IClassFixture<WovenFixtures>
+[Collection(SharedRecorder.Name)]
+public sealed class WeavingTests(WovenFixtures fixtures)
 {
     [Fact]
     public void EveryWovenMethodCompiles()

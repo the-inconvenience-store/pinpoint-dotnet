@@ -64,6 +64,9 @@ sealed partial class Recorder
     volatile bool startupOpen = true;
     Trace? startup;
 
+    /// <summary>Whether what is sent and received is kept.</summary>
+    public bool Bodies => config.Bodies;
+
     public Recorder(Config config, List<Site> sites, TraceStats stats)
     {
         this.config = config;
