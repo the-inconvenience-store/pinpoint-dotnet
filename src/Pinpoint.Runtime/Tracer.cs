@@ -16,7 +16,7 @@ public static class Tracer
     /// <summary>A test method: never gathered into the startup trace.</summary>
     public const int FlagTest = 2;
 
-    internal static Recorder? Active;
+    internal static Recorder? Active { get; private set; }
     static readonly object StartLock = new();
     static readonly List<Site> Sites = [new("", 0, "startup"), new("", 0, "request")];
     static readonly TraceStats Stats = new();

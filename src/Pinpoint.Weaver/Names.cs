@@ -20,8 +20,8 @@ sealed class Names
     {
         foreach (var method in types.SelectMany(t => t.Methods).Where(m => m.HasBody))
             foreach (var at in method.Body.Instructions)
-                if (at.OpCode.Code == Code.Ldftn && at.Operand is MethodReference target && target.Name.StartsWith('<') && ReferenceResolver.Find(target.DeclaringType) is { } type && type.Module == method.Module)
-                    if (target.Resolve() is { } lambda) delegates.TryAdd(lambda, (method, at));
+                if (at.OpCode.Code == Code.Ldftn && at.Operand is MethodReference target && target.Name.StartsWith('<') && ReferenceResolver.Find(target.DeclaringType) is { } type && type.Module == method.Module && target.Resolve() is { } lambda)
+                    delegates.TryAdd(lambda, (method, at));
     }
 
     public string Of(MethodDefinition method)

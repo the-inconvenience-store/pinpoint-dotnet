@@ -34,7 +34,11 @@ sealed class RuntimeApi
     {
         this.module = module;
         var assembly = module.AssemblyReferences.FirstOrDefault(a => string.Equals(a.Name, AssemblyName, StringComparison.Ordinal));
-        if (assembly is null) module.AssemblyReferences.Add(assembly = new AssemblyNameReference(AssemblyName, new Version(1, 0, 0, 0)));
+        if (assembly is null)
+        {
+            assembly = new AssemblyNameReference(AssemblyName, new Version(1, 0, 0, 0));
+            module.AssemblyReferences.Add(assembly);
+        }
         tracer = new TypeReference(AssemblyName, "Tracer", module, assembly);
         Frame = new TypeReference(AssemblyName, "Frame", module, assembly, valueType: true);
 

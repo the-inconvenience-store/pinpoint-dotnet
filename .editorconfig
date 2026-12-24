@@ -10,6 +10,29 @@ trim_trailing_whitespace = true
 
 [*.cs]
 indent_size = 4
+# Formatting is part of the build, so of the commit hook.
+dotnet_diagnostic.IDE0055.severity = warning
+# Methods here are named for what they do; EnterAsync and WeaveAsync are about async methods, not async themselves.
+dotnet_diagnostic.VSTHRD200.severity = none
+# Loops over the ring of calls hold references into it, which a lambda cannot, and must not allocate.
+dotnet_diagnostic.S3267.severity = none
+# Scanners step over what they have read: an escape, a surrogate pair, "**/".
+dotnet_diagnostic.S127.severity = none
+
+[samples/**.cs]
+# Contradicts CA1515: nothing outside an application can catch its exceptions.
+dotnet_diagnostic.S3871.severity = none
+
+[src/Pinpoint.Runtime/Shape.cs]
+# Reading private fields is how values are described without running the app's getters.
+dotnet_diagnostic.S3011.severity = none
+
+[tests/Pinpoint.Fixtures/**.cs]
+# Odd code on purpose: it is what the weaver has to get right.
+dotnet_diagnostic.S1186.severity = none
+dotnet_diagnostic.S1994.severity = none
+dotnet_diagnostic.S3241.severity = none
+dotnet_diagnostic.S6640.severity = none
 
 [**/*Tests/**.cs]
 # xUnit only runs public classes, with public fixtures, and a test's name is its documentation.

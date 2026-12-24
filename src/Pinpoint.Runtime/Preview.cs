@@ -147,8 +147,9 @@ sealed class Preview
     {
         var text = $"{TypeName(error.GetType())}: {Message(error)}";
         if (!full) return text;
-        for (var inner = error.InnerException; inner is not null && text.Length < MaxString; inner = inner.InnerException) text += $" ← {TypeName(inner.GetType())}: {Message(inner)}";
-        return text;
+        var chain = new StringBuilder(text);
+        for (var inner = error.InnerException; inner is not null && chain.Length < MaxString; inner = inner.InnerException) chain.Append(CultureInfo.InvariantCulture, $" ← {TypeName(inner.GetType())}: {Message(inner)}");
+        return chain.ToString();
     }
 
     /// <summary>The message as given to the constructor: an app's exception may compute the property.</summary>

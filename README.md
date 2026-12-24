@@ -154,10 +154,13 @@ The hook and runtime are built for `net8.0`: `DOTNET_STARTUP_HOOKS` reaches ever
 ## Development
 
 ```sh
+git config core.hooksPath .githooks  # once in each clone
 dotnet build                         # analyzers on, warnings are errors
 dotnet test tests/Pinpoint.Tests     # weaves tests/Pinpoint.Fixtures and compares it with the original
 ./build.sh                           # artifacts/pinpoint, what the launcher uses
 ```
+
+The hooks check what is staged, in a copy under `.git`: `pre-commit` builds what the staged files affect and stops on any finding, `pre-push` runs the tests. Names that must not be published can be listed in `.git/info/private-names`, one regular expression to a line; a commit that holds one is stopped.
 
 `samples/Shop` is a small web app to try it on:
 
@@ -165,3 +168,7 @@ dotnet test tests/Pinpoint.Tests     # weaves tests/Pinpoint.Fixtures and compar
 ASPNETCORE_URLS=http://127.0.0.1:5080 ./pinpoint-dotnet dotnet run --project samples/Shop
 curl 'http://127.0.0.1:5080/orders/mug/quote?quantity=9'
 ```
+
+## License
+
+[MIT](LICENSE)

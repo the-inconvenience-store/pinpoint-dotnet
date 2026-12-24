@@ -117,16 +117,16 @@ sealed class AssemblyWeaver
             return;
         }
         var flags = (IsTest(method) ? MethodWeaver.FlagTest : 0) | (CreatesDelegates(method) ? MethodWeaver.FlagScope : 0);
-        var async = machine is null ? null : AsyncMethod.Find(method, coded);
-        if (machine is not null && async is null)
+        var halves = machine is null ? null : AsyncMethod.Find(method, coded);
+        if (machine is not null && halves is null)
         {
             sites.Skip("async");
             return;
         }
         var site = sites.Add(file, declarations.LineOf(point.Document.Url, method, point.StartLine), names.Of(method));
         var weaver = new MethodWeaver(api, sites.First, site, flags);
-        if (async is null) weaver.WeaveSync(method);
-        else weaver.WeaveAsync(async);
+        if (halves is null) weaver.WeaveSync(method);
+        else weaver.WeaveAsync(halves);
     }
 
     static SequencePoint? FirstLine(MethodDefinition method) =>

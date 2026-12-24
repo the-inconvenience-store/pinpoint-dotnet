@@ -15,7 +15,7 @@ public sealed class WeavingTests(WovenFixtures fixtures)
     {
         foreach (var type in fixtures.Woven.GetTypes().Where(t => !t.ContainsGenericParameters))
             foreach (var method in type.GetMethods(BindingFlags.Instance | BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly))
-                if (!method.IsAbstract && !method.ContainsGenericParameters) RuntimeHelpers.PrepareMethod(method.MethodHandle);
+                if (!method.IsAbstract && !method.ContainsGenericParameters) Assert.Null(Record.Exception(() => RuntimeHelpers.PrepareMethod(method.MethodHandle)));
     }
 
     [Fact]
@@ -67,7 +67,7 @@ public sealed class WeavingTests(WovenFixtures fixtures)
     {
         var error = Assert.Throws<InvalidOperationException>(() => Call(fixtures.Woven, "Syntax", "Throw"));
         var frames = new StackTrace(error, fNeedFileInfo: true).GetFrames().Take(2).ToArray();
-        Assert.Equal(["Deeper", "Throw"], frames.Select(f => f.GetMethod()!.Name));
+        Assert.Equal(["Deeper", "Throw"], frames.Select(f => f.GetMethod()!.Name), StringComparer.Ordinal);
         var root = await fixtures.Trace("Syntax.Throw");
         Assert.Equal(frames[1].GetFileLineNumber(), root.GetProperty("fn").GetProperty("line").GetInt32());
         Assert.EndsWith("Syntax.cs", frames[0].GetFileName(), StringComparison.Ordinal);

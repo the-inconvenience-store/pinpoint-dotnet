@@ -4,7 +4,7 @@ var builder = WebApplication.CreateBuilder(args);
 builder.Services.AddSingleton<Catalog>();
 builder.Services.AddSingleton<Checkout>();
 builder.Services.AddHostedService<StockRefresher>();
-builder.Services.AddHttpClient<PriceClient>(client => client.BaseAddress = new Uri(builder.Configuration["PriceUrl"] ?? "http://127.0.0.1:5080"));
+builder.Services.AddHttpClient<PriceClient>(client => client.BaseAddress = new Uri(builder.Configuration["PriceUrl"]!));
 
 var app = builder.Build();
 app.MapGet("/orders/{sku}/quote", async (string sku, int? quantity, Checkout checkout, CancellationToken cancel) =>

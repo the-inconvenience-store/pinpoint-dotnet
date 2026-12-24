@@ -49,6 +49,8 @@ sealed partial class Recorder
         public Scope? Scope;
     }
 
+    static ThreadState CurrentThread => threadState ??= new ThreadState();
+
     readonly Config config;
     readonly List<Site> sites;
     readonly TraceStats stats;
@@ -82,7 +84,7 @@ sealed partial class Recorder
 
     public void Enter(int site, object?[] args, int flags, ref Frame frame)
     {
-        var thread = threadState ??= new ThreadState();
+        var thread = CurrentThread;
         var scope = Context.Value;
         var id = Open(site, args, 0, flags, thread, scope, out var trace, out var isRoot);
         if (id == 0) return;
@@ -104,7 +106,7 @@ sealed partial class Recorder
 
     public void Exit(ref Frame frame)
     {
-        var thread = threadState ??= new ThreadState();
+        var thread = CurrentThread;
         thread.Call = frame.PrevCall;
         thread.Trace = frame.PrevTrace;
         thread.Scope = frame.PrevScope;
@@ -115,13 +117,13 @@ sealed partial class Recorder
     public Scope? EnterAsync(int site, object?[] args, int flags)
     {
         var scope = Context.Value;
-        var id = Open(site, args, Async, flags, threadState ??= new ThreadState(), scope, out var trace, out _);
+        var id = Open(site, args, Async, flags, CurrentThread, scope, out var trace, out _);
         return id == 0 ? null : new Scope(id, trace, scope?.Request);
     }
 
     public void Resume(Scope call, ref Frame frame)
     {
-        var thread = threadState ??= new ThreadState();
+        var thread = CurrentThread;
         frame.Id = call.Call;
         frame.Trace = call.Trace;
         frame.PrevCall = thread.Call;
@@ -139,7 +141,7 @@ sealed partial class Recorder
 
     public void Suspend(ref Frame frame)
     {
-        var thread = threadState ??= new ThreadState();
+        var thread = CurrentThread;
         thread.Call = frame.PrevCall;
         thread.Trace = frame.PrevTrace;
         thread.Scope = frame.PrevScope;

@@ -7,9 +7,10 @@ namespace Pinpoint.Weaver;
 static class Il
 {
     /// <summary>How many values an instruction takes off the stack.</summary>
-    public static int Pops(Instruction at) => at.Operand is IMethodSignature called && at.OpCode.FlowControl == FlowControl.Call
-        ? called.Parameters.Count + (called.HasThis && at.OpCode.Code != Code.Newobj ? 1 : 0) + (at.OpCode.Code == Code.Calli ? 1 : 0)
-        : at.OpCode.StackBehaviourPop switch
+    public static int Pops(Instruction at)
+    {
+        if (at.OpCode.FlowControl == FlowControl.Call && at.Operand is IMethodSignature called) return called.Parameters.Count + Extra(at, called);
+        return at.OpCode.StackBehaviourPop switch
         {
             StackBehaviour.Pop0 => 0,
             StackBehaviour.Pop1 or StackBehaviour.Popi or StackBehaviour.Popref => 1,
@@ -19,16 +20,26 @@ static class Il
             StackBehaviour.PopAll => int.MaxValue,
             _ => 2,
         };
+    }
+
+    /// <summary>What a call takes besides its arguments: the instance, or the function pointer.</summary>
+    static int Extra(Instruction at, IMethodSignature called)
+    {
+        var instance = called.HasThis && at.OpCode.Code != Code.Newobj ? 1 : 0;
+        return at.OpCode.Code == Code.Calli ? instance + 1 : instance;
+    }
 
     /// <summary>How many values an instruction puts on the stack.</summary>
-    public static int Pushes(Instruction at) => at.Operand is IMethodSignature called && at.OpCode.FlowControl == FlowControl.Call
-        ? at.OpCode.Code == Code.Newobj || called.ReturnType.MetadataType != MetadataType.Void ? 1 : 0
-        : at.OpCode.StackBehaviourPush switch
+    public static int Pushes(Instruction at)
+    {
+        if (at.OpCode.FlowControl == FlowControl.Call && at.Operand is IMethodSignature called) return at.OpCode.Code == Code.Newobj || called.ReturnType.MetadataType != MetadataType.Void ? 1 : 0;
+        return at.OpCode.StackBehaviourPush switch
         {
             StackBehaviour.Push0 => 0,
             StackBehaviour.Push1_push1 => 2,
             _ => 1,
         };
+    }
 
     /// <summary>
     /// The instruction that takes the value <paramref name="from"/> leaves on the stack, or null when

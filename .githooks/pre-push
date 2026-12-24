@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# Runs the tests on each commit that is about to become a branch's newest.
+set -euo pipefail
+cd "$(git rev-parse --show-toplevel)"
+while read -r _ commit _ _; do
+  # All zeros: the branch is being deleted.
+  case "$commit" in *[!0]*) .githooks/check.sh test "$commit" ;; esac
+done

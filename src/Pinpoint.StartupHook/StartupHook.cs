@@ -8,6 +8,7 @@ using Pinpoint.StartupHook;
 /// Initialize that takes nothing. It runs before Main in every process that inherits DOTNET_STARTUP_HOOKS.
 /// </summary>
 [SuppressMessage("Design", "MA0047:Declare types in namespaces", Justification = "The runtime finds a startup hook by this exact name.")]
+[SuppressMessage("Major Bug", "S3903:Types should be defined in named namespaces", Justification = "The runtime finds a startup hook by this exact name.")]
 static class StartupHook
 {
     public static void Initialize()

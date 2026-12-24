@@ -43,12 +43,8 @@ static partial class Secrets
     /// <summary>What every pattern above needs one of. Most values have none, and looking is much cheaper than matching.</summary>
     static readonly string[] Signs = ["://", "password", "pwd", "token", "secret", "key", "sig", "bearer", "basic"];
 
-    static bool MayHoldSecrets(string text)
-    {
-        if (text.Contains("eyJ", StringComparison.Ordinal)) return true;
-        foreach (var sign in Signs) if (text.Contains(sign, StringComparison.OrdinalIgnoreCase)) return true;
-        return false;
-    }
+    static bool MayHoldSecrets(string text) =>
+        text.Contains("eyJ", StringComparison.Ordinal) || Array.Exists(Signs, sign => text.Contains(sign, StringComparison.OrdinalIgnoreCase));
 
     public static string Hide(string text)
     {

@@ -15,13 +15,9 @@
     <!-- IDE0005 (unused usings) is only reported in a build that reads documentation comments. -->
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
     <CheckEolTargetFramework>false</CheckEolTargetFramework>
+    <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
     <Version>0.1.0</Version>
     <!-- Woven assemblies hold this version in their reference; keep it fixed across releases. -->
     <AssemblyVersion>1.0.0.0</AssemblyVersion>
   </PropertyGroup>
-
-  <ItemGroup>
-    <PackageReference Include="Meziantou.Analyzer" Version="2.*" PrivateAssets="all" />
-    <PackageReference Include="Roslynator.Analyzers" Version="4.*" PrivateAssets="all" />
-  </ItemGroup>
 </Project>

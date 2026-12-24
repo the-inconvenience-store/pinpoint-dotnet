@@ -25,7 +25,8 @@ static partial class Output
     static void AppendShared(string path, byte[] bytes)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        for (var attempt = 0; ; attempt++)
+        var attempt = 0;
+        while (true)
         {
             try
             {
@@ -34,7 +35,7 @@ static partial class Output
                 file.Write(bytes);
                 return;
             }
-            catch (IOException) when (attempt < 100)
+            catch (IOException) when (attempt++ < 100)
             {
                 Thread.Sleep(5);
             }

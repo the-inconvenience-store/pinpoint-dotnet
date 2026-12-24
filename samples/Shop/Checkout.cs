@@ -30,7 +30,11 @@ sealed class Checkout(Catalog catalog, PriceClient prices)
         return cents;
     }
 
-    static T Clamp<T>(T value, T low, T high) where T : IComparable<T> => value.CompareTo(low) < 0 ? low : value.CompareTo(high) > 0 ? high : value;
+    static T Clamp<T>(T value, T low, T high) where T : IComparable<T>
+    {
+        if (value.CompareTo(low) < 0) return low;
+        return value.CompareTo(high) > 0 ? high : value;
+    }
 
     static string Reference(string customer)
     {

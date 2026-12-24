@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Runtime.InteropServices;
 using System.Text;
 using static Pinpoint.Runtime.SlotFlags;
@@ -35,7 +36,8 @@ sealed partial class Recorder
     long metaDue;
     int metaSites = -1;
     long metaWritten;
-    PosixSignalRegistration[] signals = [];
+    /// <summary>Kept because a registration that is collected is undone.</summary>
+    readonly List<PosixSignalRegistration> signals = [];
     /// <summary>Lines not appended to the file yet. Guarded by <see cref="writing"/>.</summary>
     readonly StringBuilder lines = new();
 
@@ -46,9 +48,8 @@ sealed partial class Recorder
         AppDomain.CurrentDomain.UnhandledException += (_, _) => FlushAll();
         // These end the process without ProcessExit. Handlers run newest first, so by the time this
         // one does, the app's own have said whether it carries on.
-        signals = new[] { PosixSignal.SIGINT, PosixSignal.SIGHUP, PosixSignal.SIGQUIT }
-            .Select(signal => PosixSignalRegistration.Create(signal, context => { if (!context.Cancel) FlushAll(); }))
-            .ToArray();
+        signals.AddRange(new[] { PosixSignal.SIGINT, PosixSignal.SIGHUP, PosixSignal.SIGQUIT }
+            .Select(signal => PosixSignalRegistration.Create(signal, context => { if (!context.Cancel) FlushAll(); })));
     }
 
     void Enqueue(Trace trace)
@@ -82,14 +83,17 @@ sealed partial class Recorder
         lock (writing) Append();
     }
 
-    bool WriteOutgrown()
+    void WriteOutgrown()
     {
-        Trace? trace;
-        lock (quiet) if (!outgrown.TryDequeue(out trace)) return false;
-        lock (writing) Write(trace);
-        return true;
+        while (NextOutgrown() is { } trace) lock (writing) Write(trace);
     }
 
+    Trace? NextOutgrown()
+    {
+        lock (quiet) return outgrown.TryDequeue(out var trace) ? trace : null;
+    }
+
+    [SuppressMessage("Blocker Bug", "S2190:Loops and recursions should not be infinite", Justification = "A background thread's: it ends with the process.")]
     void Loop()
     {
         long nextSweep = 0;
@@ -105,7 +109,7 @@ sealed partial class Recorder
             }
             Output.Try(() =>
             {
-                while (WriteOutgrown()) { }
+                WriteOutgrown();
                 if (trace is not null) Settle(trace);
             });
             if (Clock.Now < nextSweep) continue;
@@ -129,7 +133,7 @@ sealed partial class Recorder
             // Nothing more is due now, so what has been written so far goes out.
             AppendNow();
             Thread.Sleep((int)Math.Ceiling(left));
-            while (WriteOutgrown()) { }
+            WriteOutgrown();
         }
         Volatile.Write(ref trace.Queued, 0);
         // It may have gone quiet again before it could be queued again.
@@ -168,7 +172,8 @@ sealed partial class Recorder
         if (Volatile.Read(ref seq) - trace.Root >= limit) return trace.Outgrown = true;
         var age = Clock.Ms(now - slots[trace.Root & mask].Start);
         var idle = Clock.Ms(now - trace.LastActivity);
-        if (trace.Startup ? startupOpen : age < (trace.Inbound is not null || trace.IsTest ? TraceLimitMs : TraceMaxMs)) return false;
+        var patience = trace.Inbound is not null || trace.IsTest ? TraceLimitMs : TraceMaxMs;
+        if (trace.Startup ? startupOpen : age < patience) return false;
         if (trace.AwaitsEdge()) return false;
         // What startup leaves running (the method that runs the host) runs until the end.
         if (idle >= BlockedMs || (age >= TraceLimitMs && (idle >= IdleMs || trace.Startup))) return true;
@@ -247,7 +252,8 @@ sealed partial class Recorder
                 aside--;
                 Monitor.PulseAll(asideLock);
             }
-        }) { IsBackground = true, Name = "pinpoint large trace" }.Start();
+        })
+        { IsBackground = true, Name = "pinpoint large trace" }.Start();
     }
 
     void WriteNow(Trace trace)
@@ -269,7 +275,11 @@ sealed partial class Recorder
 
     Site[] Table()
     {
-        lock (sites) return table.Length == sites.Count ? table : table = [.. sites];
+        lock (sites)
+        {
+            if (table.Length != sites.Count) table = [.. sites];
+            return table;
+        }
     }
 
     void Append()
@@ -307,8 +317,7 @@ sealed partial class Recorder
             var tree = new TreeBuilder(slots, mask, named, trace, keepMs, openAll: rule is not null);
             tree.Build(ids);
             if (IsOverwritten(trace)) throw new InvalidDataException("overwritten");
-            var detail = rule is null ? null : rule.Fn is not null ? $"full:{rule.Fn}" : double.IsNegativeInfinity(keepMs) ? "full" : $"min:{Json.Number(keepMs)}ms";
-            return Json.Record(trace, config.App, ids.Count, detail, tree);
+            return Json.Record(trace, config.App, ids.Count, rule is null ? null : Detail(rule, keepMs), tree);
         }
         catch (InvalidDataException) when (IsOverwritten(trace))
         {
@@ -326,6 +335,12 @@ sealed partial class Recorder
                 slot.Flags |= Written;
             }
         }
+    }
+
+    static string Detail(DetailRule rule, double keepMs)
+    {
+        if (rule.Fn is not null) return $"full:{rule.Fn}";
+        return double.IsNegativeInfinity(keepMs) ? "full" : $"min:{Json.Number(keepMs)}ms";
     }
 
     HashSet<long> Named(List<long> ids, Site[] sites, string fn)

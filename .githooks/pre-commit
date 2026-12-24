@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# Checks what is staged, not what is in the working tree: see check.sh.
+set -euo pipefail
+cd "$(git rev-parse --show-toplevel)"
+.githooks/private-names.sh staged
+# Deleted files count: whatever used them no longer compiles.
+if git diff --cached --name-only --no-renames | grep -qE '\.(cs|csproj|props|targets|slnx)$|(^|/)(\.editorconfig|global\.json|packages\.lock\.json)$'; then
+  .githooks/check.sh build "$(git write-tree)"
+fi
