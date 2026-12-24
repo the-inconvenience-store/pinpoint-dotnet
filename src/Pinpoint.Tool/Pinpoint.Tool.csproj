@@ -5,7 +5,10 @@
     <RollForward>Major</RollForward>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <PackAsTool>true</PackAsTool>
+    <PublishDocumentationFile>false</PublishDocumentationFile>
+    <CopyOutputSymbolsToPublishDirectory>false</CopyOutputSymbolsToPublishDirectory>
     <PackageId>pinpoint-dotnet</PackageId>
+    <Version>1.0.0</Version>
     <ToolCommandName>pinpoint-dotnet</ToolCommandName>
     <AssemblyName>pinpoint-dotnet</AssemblyName>
     <RootNamespace>Pinpoint.Tool</RootNamespace>
@@ -25,7 +28,9 @@
 
   <Target Name="CollectFiles" AfterTargets="ComputeResolvedFilesToPublishList">
     <RemoveDir Directories="$(PinpointFiles)" />
-    <MSBuild Projects="@(Part)" Targets="Restore;Publish" Properties="Configuration=$(Configuration);PublishDir=$(PinpointFiles);PublishDocumentationFiles=false;MSBuildRestoreSessionId=pinpoint" RemoveProperties="OutputPath;OutDir;NoBuild" />
+    <MSBuild Projects="@(Part)" Targets="Restore;Publish" Properties="Configuration=$(Configuration);PublishDir=$(PinpointFiles);PublishDocumentationFiles=false;CopyOutputSymbolsToPublishDirectory=false;GenerateDependencyFile=false;AllowedReferenceRelatedFileExtensions=none;MSBuildRestoreSessionId=pinpoint" RemoveProperties="OutputPath;OutDir;NoBuild" />
+    <!-- Mono.Cecil's readers of older symbol formats: the weaver only takes portable ones. -->
+    <Delete Files="$(PinpointFiles)Mono.Cecil.Mdb.dll;$(PinpointFiles)Mono.Cecil.Pdb.dll" />
     <ItemGroup>
       <_File Include="$(PinpointFiles)**" />
       <ResolvedFileToPublish Include="@(_File)" RelativePath="pinpoint/%(RecursiveDir)%(Filename)%(Extension)" CopyToPublishDirectory="Always" />
