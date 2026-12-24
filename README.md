@@ -22,7 +22,7 @@ Shop  POST /orders → 409  6/7 calls
             Catalog.CountAsync samples/Shop/Catalog.cs:12 ×1 ("poster")
 ```
 
-Needs the .NET 10 SDK to build and Node.js for the CLI. Traces hold whatever the app handled, secrets included: keep them out of version control.
+Needs the .NET 10 SDK to build and Node.js for the CLI. Traces hold what the app handled. Common credentials are [masked](#what-is-masked), but not everything private can be recognised: keep traces out of version control.
 
 ## How it works
 
@@ -120,6 +120,16 @@ With no `pinpoint.json`, code anywhere in the repository is recorded, and the la
 Values are described by reading fields. Property getters, `ToString` and LINQ queries of the app are never run, so an entity with lazy loading shows what is loaded.
 
 As in Pinpoint, a call is written in full when it or a call under it threw, sent a request, took 5 ms or had not finished. The rest are counted.
+
+## What is masked
+
+Credentials are replaced with `<masked>` before a trace is written, in arguments, results, errors, URLs, bodies, SQL parameters and Redis values:
+
+- passwords and keys in connection strings (`Password=`, `Pwd=`, `AccountKey=`, `SharedAccessKey=`) and in URLs (`user:password@host`)
+- JSON Web Tokens, and what follows `Bearer` or `Basic`
+- values whose name ends in `password`, `pwd`, `token`, `secret` or `apiKey`, in JSON, forms, query strings and described objects
+
+A secret that nothing marks as one is written as it is: the second argument of `SignIn("bob", "hunter2")`, for example. So is personal data. `PINPOINT_EXCLUDE` leaves out the files that handle those, and `PINPOINT_BODIES=0` the HTTP bodies and Redis values, though not SQL statements.
 
 ## What is not
 

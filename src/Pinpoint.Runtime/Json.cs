@@ -46,7 +46,7 @@ static class Json
         if (trace.Inbound is { } inbound)
         {
             Text(to, ",\"inbound\":{\"method\":", inbound.Method);
-            Text(to, ",\"url\":", inbound.Url).Append('}');
+            Data(to, ",\"url\":", inbound.Url).Append('}');
         }
         if (trace.Status is { } status) to.Append(",\"status\":").Append(status);
         to.Append(",\"calls\":").Append(calls).Append(",\"kept\":").Append(tree.Kept);
@@ -60,6 +60,9 @@ static class Json
     }
 
     static StringBuilder Text(StringBuilder to, string key, string value) => Quote(to.Append(key), value);
+
+    /// <summary>Text that comes from the app's data, without the credentials in it.</summary>
+    static StringBuilder Data(StringBuilder to, string key, string value) => Text(to, key, Secrets.Hide(value));
 
     static StringBuilder Fn(StringBuilder to, Site site)
     {
@@ -91,8 +94,8 @@ static class Json
         Fn(to.Append('{'), node.Fn);
         to.Append(",\"t\":").Append(Number(node.T)).Append(",\"dur\":").Append(Number(node.Dur));
         if (node.Async) to.Append(",\"async\":true");
-        Text(to, ",\"args\":", node.Args);
-        Text(to, node.Threw ? ",\"err\":" : ",\"ret\":", node.Out);
+        Data(to, ",\"args\":", node.Args);
+        Data(to, node.Threw ? ",\"err\":" : ",\"ret\":", node.Out);
         if (node.Open) to.Append(",\"open\":true");
         to.Append(",\"children\":[");
     }
@@ -110,8 +113,8 @@ static class Json
         if (node.FullArgs is not null || node.FullOut is not null)
         {
             to.Append(",\"full\":{");
-            if (node.FullArgs is not null) Text(to, "\"args\":", node.FullArgs);
-            if (node.FullOut is not null) Text(to, node.FullArgs is null ? "\"out\":" : ",\"out\":", node.FullOut);
+            if (node.FullArgs is not null) Data(to, "\"args\":", node.FullArgs);
+            if (node.FullOut is not null) Data(to, node.FullArgs is null ? "\"out\":" : ",\"out\":", node.FullOut);
             to.Append('}');
         }
         if (node.Late) to.Append(",\"late\":true");
@@ -139,8 +142,8 @@ static class Json
 
     static void Sample(StringBuilder to, string key, (string Args, string Ret) sample)
     {
-        Text(to.Append(key), "{\"args\":", sample.Args);
-        Text(to, ",\"ret\":", sample.Ret).Append('}');
+        Data(to.Append(key), "{\"args\":", sample.Args);
+        Data(to, ",\"ret\":", sample.Ret).Append('}');
     }
 
     static void Edge(StringBuilder to, Edge edge, long start)
@@ -148,14 +151,14 @@ static class Json
         string At(long ticks) => Number(Clock.Round(Clock.Ms(ticks - start)));
         Text(to, "{\"kind\":", edge.Kind);
         Text(to, ",\"method\":", edge.Method);
-        Text(to, ",\"url\":", edge.Url).Append(",\"t0\":").Append(At(edge.Start));
+        Data(to, ",\"url\":", edge.Url).Append(",\"t0\":").Append(At(edge.Start));
         if (edge.Headers != 0) to.Append(",\"tHeaders\":").Append(At(edge.Headers));
         if (edge.End != 0) to.Append(",\"tEnd\":").Append(At(edge.End));
         if (edge.Status is { } status) to.Append(",\"status\":").Append(status);
-        if (edge.Error is not null) Text(to, ",\"error\":", edge.Error);
+        if (edge.Error is not null) Data(to, ",\"error\":", edge.Error);
         if (edge.Rpc is not null) Text(to, ",\"rpc\":", edge.Rpc);
-        if (edge.ReqBody is not null) Text(to, ",\"reqBody\":", edge.ReqBody);
-        if (edge.ResBody is not null) Text(to, ",\"resBody\":", edge.ResBody);
+        if (edge.ReqBody is not null) Data(to, ",\"reqBody\":", edge.ReqBody);
+        if (edge.ResBody is not null) Data(to, ",\"resBody\":", edge.ResBody);
         to.Append('}');
     }
 
