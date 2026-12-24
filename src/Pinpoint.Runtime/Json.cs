@@ -167,7 +167,7 @@ static class Json
             .Append(",\n  \"wrapped\": "u8).Append(stats.Wrapped)
             .Append(",\n  \"cacheHits\": 0,\n  \"skipped\": {"u8);
         var first = true;
-        foreach (var (kind, count) in stats.Skipped)
+        foreach (var (kind, count) in stats.Skipped.OrderBy(s => s.Key, StringComparer.Ordinal))
         {
             to.Append(first ? "\n   "u8 : ",\n   "u8).Quote(kind).Append(": "u8).Append(count);
             first = false;

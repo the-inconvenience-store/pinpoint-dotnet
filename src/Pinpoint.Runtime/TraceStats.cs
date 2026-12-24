@@ -6,7 +6,7 @@ sealed class TraceStats
     public int Files;
     public int Wrapped;
     public int Unmapped;
-    public readonly SortedDictionary<string, int> Skipped = new(StringComparer.Ordinal);
+    public readonly Dictionary<string, int> Skipped = new(StringComparer.Ordinal);
     public int Roots;
     public int Late;
     public int OrphanEdges;

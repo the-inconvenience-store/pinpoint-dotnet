@@ -38,10 +38,15 @@ public static class Tracer
         lock (StartLock)
         {
             if (Active is not null || !config.Enabled) return;
-            KnownSecrets.Add(Environment.GetEnvironmentVariables().Cast<DictionaryEntry>().Select(v => KeyValuePair.Create((string)v.Key, (string?)v.Value)));
+            KnownSecrets.Add(Variables());
             Active = new Recorder(config, Sites, Stats);
             On = true;
         }
+    }
+
+    static IEnumerable<KeyValuePair<string, string?>> Variables()
+    {
+        foreach (DictionaryEntry variable in Environment.GetEnvironmentVariables()) yield return KeyValuePair.Create((string)variable.Key, (string?)variable.Value);
     }
 
     /// <summary>
