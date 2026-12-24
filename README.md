@@ -45,12 +45,50 @@ export CustomAfterMicrosoftCommonTargets=/path/to/artifacts/pinpoint/Pinpoint.ta
 export DOTNET_STARTUP_HOOKS=/path/to/artifacts/pinpoint/Pinpoint.StartupHook.dll
 ```
 
-In a container, mount or copy `artifacts/pinpoint`, set `DOTNET_STARTUP_HOOKS` to its path there, and point `PINPOINT_OUT` at a bind-mounted directory:
+### In Docker
+
+The image has to be built with the weaver on, which needs no change to its Dockerfile: BuildKit can put another image in the place of the SDK image it names. Make one that has the weaver, from this repository after `./build.sh`:
+
+```sh
+docker build -t pinpoint-sdk -f - artifacts/pinpoint <<'EOF'
+FROM mcr.microsoft.com/dotnet/sdk:10.0
+COPY . /pinpoint
+RUN echo '{"root":"/src"}' > /pinpoint/pinpoint.json
+ENV CustomAfterMicrosoftCommonTargets=/pinpoint/Pinpoint.targets PINPOINT_CONFIG=/pinpoint/pinpoint.json
+EOF
+```
+
+`root` is where the Dockerfile copies the source to. Then build the app, naming the SDK image exactly as its Dockerfile does. With another name nothing is replaced, and the image is built without recording:
+
+```sh
+docker build -t your-app --build-context mcr.microsoft.com/dotnet/sdk:10.0=docker-image://pinpoint-sdk .
+```
+
+Run it with the startup hook and a directory for the traces, which the container's user must be able to write to:
 
 ```sh
 docker run -v "$PWD/artifacts/pinpoint:/pinpoint:ro" -v "$PWD/.pinpoint:/traces" \
-  -e DOTNET_STARTUP_HOOKS=/pinpoint/Pinpoint.StartupHook.dll -e PINPOINT_OUT=/traces/traces.jsonl your-woven-image
+  -e DOTNET_STARTUP_HOOKS=/pinpoint/Pinpoint.StartupHook.dll -e PINPOINT_OUT=/traces/traces.jsonl your-app
+npx usepinpoint list --file .pinpoint/traces.jsonl
 ```
+
+With Compose, all of it goes in an override file:
+
+```yaml
+services:
+  your-app:
+    build:
+      additional_contexts:
+        mcr.microsoft.com/dotnet/sdk:10.0: docker-image://pinpoint-sdk
+    volumes:
+      - /path/to/artifacts/pinpoint:/pinpoint:ro
+      - ./.pinpoint:/traces
+    environment:
+      DOTNET_STARTUP_HOOKS: /pinpoint/Pinpoint.StartupHook.dll
+      PINPOINT_OUT: /traces/traces.jsonl
+```
+
+A builder with the `docker-container` driver does not see local images: push `pinpoint-sdk` to a registry it can reach, or use the `docker` driver.
 
 Several processes and containers on one kernel can append to the same file.
 
