@@ -4,13 +4,13 @@ using Mono.Cecil.Cil;
 namespace Pinpoint.Weaver;
 
 /// <summary>
-/// StackExchange.Redis raises no diagnostic events, so its commands are recorded where woven code calls
-/// them. Each such call goes to a method added to the assembly instead, which takes the same values off
-/// the stack, makes the call and reports it:
+/// Some libraries raise no diagnostic events, so what they send is recorded where they are called. Each
+/// such call goes to a method added to the assembly instead, which takes the same values off the stack,
+/// makes the call and reports it:
 /// <code>
 /// static RedisValue StringGet(IDatabase target, RedisKey key, CommandFlags flags)
 /// {
-///     var call = Tracer.Calling(target, "StringGet", [key, flags]);
+///     var call = Tracer.On ? Tracer.Calling(target, "StringGet", [key, flags]) : null;
 ///     RedisValue result;
 ///     try { result = target.StringGet(key, flags); }
 ///     filter (Tracer.CallThrew(exception, call) != 0) { }   // always declines
@@ -19,21 +19,38 @@ namespace Pinpoint.Weaver;
 /// }
 /// </code>
 /// </summary>
-sealed class RedisCalls(ModuleDefinition module, RuntimeApi api)
+sealed class OutgoingCalls(ModuleDefinition module, RuntimeApi api, IReadOnlySet<string> references)
 {
+    const string Redis = "StackExchange.Redis", Kafka = "Confluent.Kafka";
+
     static readonly HashSet<string> Connections = new(StringComparer.Ordinal) { "IDatabase", "IDatabaseAsync", "IServer", "ISubscriber", "ITransaction", "IRedis", "IRedisAsync" };
     static readonly HashSet<string> Scripts = new(StringComparer.Ordinal) { "LuaScript", "LoadedLuaScript" };
     static readonly HashSet<string> NotCommands = new(StringComparer.Ordinal) { "IsConnected", "CreateBatch", "CreateTransaction", "AddCondition", "SubscribedEndpoint", "SimulateConnectionFailure", "Wait", "WaitAll", "TryWait" };
+    /// <summary>Database providers that raise no events. The runtime has the same list, since a command's type may only be known there.</summary>
+    static readonly HashSet<string> Providers = new(StringComparer.Ordinal) { "Microsoft.Data.Sqlite", "System.Data.SQLite", "DuckDB.NET.Data", "FirebirdSql.Data.FirebirdClient", "System.Data.Odbc", "System.Data.OleDb" };
+
+    /// <summary>Database providers that report their commands themselves.</summary>
+    static readonly HashSet<string> Speaking = new(StringComparer.Ordinal) { "Microsoft.Data.SqlClient", "System.Data.SqlClient", "Npgsql", "MySqlConnector", "MySql.Data", "ClickHouse.Driver", "Oracle.ManagedDataAccess" };
 
     readonly Boxing boxing = new(api);
     readonly Dictionary<string, MethodDefinition> helpers = new(StringComparer.Ordinal);
+    readonly bool commands = references.Overlaps(Providers);
     TypeDefinition? holder;
+
+    /// <summary>Whether an app that references these assemblies uses any library whose calls are redirected.</summary>
+    public static bool Concern(IReadOnlySet<string> references) => references.Contains(Redis) || references.Contains(Kafka) || references.Overlaps(Providers);
+
+    /// <summary>Whether an assembly is one of those libraries, which must go on calling itself.</summary>
+    public static bool IsTarget(string assembly) => assembly is Redis or Kafka || Providers.Contains(assembly) || Speaking.Contains(assembly);
+
+    /// <summary>Whether a module refers to any method whose calls are redirected.</summary>
+    public bool Any() => module.GetMemberReferences().OfType<MethodReference>().Any(IsSending);
 
     public void Redirect(MethodDefinition method)
     {
         foreach (var at in method.Body.Instructions)
         {
-            if (at.OpCode.Code is not (Code.Call or Code.Callvirt) || at.Operand is not MethodReference called || !IsCommand(called)) continue;
+            if (at.OpCode.Code is not (Code.Call or Code.Callvirt) || at.Operand is not MethodReference called || !IsSending(called)) continue;
             // A prefix belongs to the instruction it was written for.
             if (at.Previous?.OpCode.OpCodeType == OpCodeType.Prefix) continue;
             // Changed in place, since other code may branch to it.
@@ -42,22 +59,44 @@ sealed class RedisCalls(ModuleDefinition module, RuntimeApi api)
         }
     }
 
-    static bool IsCommand(MethodReference called)
+    bool IsSending(MethodReference called)
     {
-        var type = called.DeclaringType;
-        if (!called.HasThis || called is GenericInstanceMethod || type.Namespace is not "StackExchange.Redis") return false;
-        if (Scripts.Contains(type.Name)) return called.Name.StartsWith("Evaluate", StringComparison.Ordinal) || called.Name.StartsWith("Load", StringComparison.Ordinal);
-        return Connections.Contains(type.Name) && !NotCommands.Contains(called.Name) && !called.Name.Contains('_', StringComparison.Ordinal)
-            // A scan sends its commands while it is enumerated, not where it is called.
-            && called.ReturnType.Name is not ("IEnumerable`1" or "IAsyncEnumerable`1");
+        // A type with parameters of the method it is used in cannot be named outside it.
+        if (!called.HasThis || called is GenericInstanceMethod || called.DeclaringType.ContainsGenericParameter) return false;
+        return called.DeclaringType.Namespace switch
+        {
+            Redis => IsRedisCommand(called),
+            Kafka => called.DeclaringType.Name is "IProducer`2" && called.Name is "Produce" or "ProduceAsync",
+            _ => commands && called.Name.StartsWith("Execute", StringComparison.Ordinal) && IsDatabaseCommand(called.DeclaringType),
+        };
+    }
+
+    static bool IsRedisCommand(MethodReference called)
+    {
+        var type = called.DeclaringType.Name;
+        if (Scripts.Contains(type)) return called.Name.StartsWith("Evaluate", StringComparison.Ordinal) || called.Name.StartsWith("Load", StringComparison.Ordinal);
+        return Connections.Contains(type) && !NotCommands.Contains(called.Name) && !called.Name.Contains('_', StringComparison.Ordinal);
+    }
+
+    static bool IsDatabaseCommand(TypeReference type) => type.FullName is "System.Data.Common.DbCommand" or "System.Data.IDbCommand" || type.Name.EndsWith("Command", StringComparison.Ordinal) && Providers.Contains(type.Scope.Name);
+
+    /// <summary>The type a member of <c>IProducer&lt;string, Order&gt;</c> has where its definition says <c>TKey</c>.</summary>
+    static TypeReference Closed(TypeReference type, MethodReference called)
+    {
+        if (called.DeclaringType is not GenericInstanceType owner || !type.ContainsGenericParameter) return type;
+        if (type is GenericParameter parameter) return owner.GenericArguments[parameter.Position];
+        if (type is not GenericInstanceType generic) return type;
+        var closed = new GenericInstanceType(generic.ElementType);
+        foreach (var argument in generic.GenericArguments) closed.GenericArguments.Add(Closed(argument, called));
+        return closed;
     }
 
     MethodDefinition Helper(MethodReference called, OpCode call)
     {
         if (helpers.TryGetValue(called.FullName, out var helper)) return helper;
-        helper = new MethodDefinition(called.Name, MethodAttributes.Assembly | MethodAttributes.Static | MethodAttributes.HideBySig, called.ReturnType);
+        helper = new MethodDefinition(called.Name, MethodAttributes.Assembly | MethodAttributes.Static | MethodAttributes.HideBySig, Closed(called.ReturnType, called));
         helper.Parameters.Add(new ParameterDefinition("target", ParameterAttributes.None, called.DeclaringType));
-        foreach (var parameter in called.Parameters) helper.Parameters.Add(new ParameterDefinition(parameter.ParameterType));
+        foreach (var parameter in called.Parameters) helper.Parameters.Add(new ParameterDefinition(Closed(parameter.ParameterType, called)));
         HideFromStackTraces(helper);
         Write(helper, called, call);
         Holder().Methods.Add(helper);
@@ -70,19 +109,21 @@ sealed class RedisCalls(ModuleDefinition module, RuntimeApi api)
         body.InitLocals = true;
         var record = new VariableDefinition(module.TypeSystem.Object);
         body.Variables.Add(record);
-        var result = called.ReturnType.MetadataType == MetadataType.Void ? null : new VariableDefinition(called.ReturnType);
+        var result = called.ReturnType.MetadataType == MetadataType.Void ? null : new VariableDefinition(helper.ReturnType);
         if (result is not null) body.Variables.Add(result);
         var target = helper.Parameters[0];
         var il = body.GetILProcessor();
 
+        var start = Instruction.Create(OpCodes.Ldarg, target);
+        il.Emit(OpCodes.Ldsfld, api.On);
+        il.Emit(OpCodes.Brfalse, start);
         LoadDescription(il, helper);
         il.Emit(OpCodes.Call, api.Calling);
         il.Emit(OpCodes.Stloc, record);
 
-        var start = Instruction.Create(OpCodes.Ldarg, target);
         var filter = Instruction.Create(OpCodes.Ldloc, record);
         var handler = Instruction.Create(OpCodes.Pop);
-        List<Instruction> after = result is null ? boxing.Describe("undefined") : boxing.Load(Instruction.Create(OpCodes.Ldloc, result), called.ReturnType);
+        List<Instruction> after = result is null ? boxing.Describe("undefined") : boxing.Load(Instruction.Create(OpCodes.Ldloc, result), helper.ReturnType);
         il.Append(start);
         foreach (var parameter in helper.Parameters.Skip(1)) il.Emit(OpCodes.Ldarg, parameter);
         il.Emit(call, called);

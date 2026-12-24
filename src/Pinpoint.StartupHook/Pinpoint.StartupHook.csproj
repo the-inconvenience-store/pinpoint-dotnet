@@ -5,6 +5,7 @@
   <ItemGroup>
     <!-- For HttpContext's types only: the code that uses them runs when a request arrives, in processes that have them. -->
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <InternalsVisibleTo Include="Pinpoint.Tests" />
     <ProjectReference Include="../Pinpoint.Runtime/Pinpoint.Runtime.csproj" />
   </ItemGroup>
 </Project>

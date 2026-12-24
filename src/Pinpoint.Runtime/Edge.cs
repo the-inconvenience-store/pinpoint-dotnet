@@ -4,8 +4,9 @@ namespace Pinpoint.Runtime;
 sealed class Edge(string kind, string method, string url)
 {
     public readonly string Kind = kind;
-    public readonly string Method = method;
-    public readonly string Url = url;
+    /// <summary>Set once more when a client only says at the end what it did.</summary>
+    public string Method = method;
+    public string Url = url;
     public long Start = Clock.Now;
     public long Headers;
     public long End;

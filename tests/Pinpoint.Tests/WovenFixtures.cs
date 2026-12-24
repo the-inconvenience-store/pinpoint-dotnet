@@ -1,8 +1,10 @@
+using System.Diagnostics;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Runtime.Loader;
 using System.Text.Json;
 using Pinpoint.Runtime;
+using Pinpoint.StartupHook;
 using Pinpoint.Weaver;
 
 namespace Pinpoint.Tests;
@@ -32,6 +34,8 @@ public sealed class WovenFixtures : IDisposable
         output = Path.Combine(directory, "traces.jsonl");
         Tracer.Start(new Config(Enabled: true, "tests", output) { MinMs = double.NegativeInfinity });
         recorder = Tracer.Active!;
+        DiagnosticListener.AllListeners.Subscribe(new Observers(new Config(Enabled: true, "tests", output)));
+        ActivityObserver.Listen();
         recorder.FlushAll();
     }
 
@@ -41,15 +45,24 @@ public sealed class WovenFixtures : IDisposable
         assembly.GetType($"Pinpoint.Fixtures.{type}")!.GetMethod(method, BindingFlags.Static | BindingFlags.Public)!.Invoke(null, BindingFlags.DoNotWrapExceptions, null, args, null);
 
     /// <summary>The root of the newest trace whose root method has this name, once it is written.</summary>
-    internal async Task<JsonElement> Trace(string name)
+    internal async Task<JsonElement> Trace(string name) => (await Find(t => t.GetProperty("name").ValueEquals(name) && !t.TryGetProperty("inbound", out _)).ConfigureAwait(false)).GetProperty("tree");
+
+    internal async Task<JsonElement> Find(Func<JsonElement, bool> matches)
     {
         for (var attempt = 0; attempt < 200; attempt++)
         {
             await Task.Delay(50).ConfigureAwait(false);
-            if (Traces().LastOrDefault(t => t.GetProperty("name").ValueEquals(name)) is { ValueKind: JsonValueKind.Object } found) return found.GetProperty("tree");
+            if (Traces().LastOrDefault(matches) is { ValueKind: JsonValueKind.Object } found) return found;
         }
-        throw new TimeoutException($"no trace named {name}");
+        throw new TimeoutException("no such trace");
     }
+
+    /// <summary>What was sent under a call, in order.</summary>
+    internal static List<JsonElement> Edges(JsonElement root) =>
+        [.. Calls(root).Where(c => c.TryGetProperty("edges", out _)).SelectMany(c => c.GetProperty("edges").EnumerateArray()).OrderBy(e => e.GetProperty("t0").GetDouble())];
+
+    /// <summary>A field of an edge, or null when it has none.</summary>
+    internal static string? Text(JsonElement edge, string name) => edge.TryGetProperty(name, out var value) ? value.ToString() : null;
 
     internal IReadOnlyList<JsonElement> Traces() =>
         File.Exists(output) ? [.. File.ReadAllLines(output).Select(line => JsonSerializer.Deserialize<JsonElement>(line))] : [];

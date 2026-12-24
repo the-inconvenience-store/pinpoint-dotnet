@@ -21,50 +21,14 @@ static class RedisEdge
     static readonly ConcurrentDictionary<Type, bool> ConnectionTypes = new();
     static readonly ConditionalWeakTable<object, string> Urls = [];
 
-    /// <summary>Null when nothing is sent: the target is a test's stand-in, or no trace is open.</summary>
+    /// <summary>Null when nothing is sent, because the target is a test's stand-in.</summary>
     public static Edge? Begin(Recorder recorder, object target, string method, object?[] args)
     {
         // A script is given the database it is to run on.
         var connection = IsConnection(target) ? target : Array.Find(args, IsConnection);
         if (connection is null) return null;
         var body = recorder.Bodies ? Request(target, connection, args) : null;
-        var edge = new Edge("http", "REDIS", Urls.GetValue(connection, Url)) { Rpc = method, ReqBody = body, KeepsResponse = recorder.Bodies };
-        return recorder.AddEdge(edge) ? edge : null;
-    }
-
-    public static void End(Edge edge, object? result)
-    {
-        if (result is not Task task) Finish(edge, result);
-        else if (task.IsCompleted) Finish(edge, task);
-        else _ = task.ContinueWith(static (done, state) => Output.Try(() => Finish((Edge)state!, done)), edge, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
-    }
-
-    public static void Fail(Edge edge, Exception? error)
-    {
-        edge.Error = error?.Message ?? "failed";
-        edge.End = Clock.Now;
-    }
-
-    static void Finish(Edge edge, Task task)
-    {
-        if (task.IsFaulted) Fail(edge, task.Exception.InnerException);
-        else if (task.IsCanceled) Fail(edge, new OperationCanceledException("canceled"));
-        else Finish(edge, Preview.ResultOf(task));
-    }
-
-    static void Finish(Edge edge, object? result)
-    {
-        var now = Clock.Now;
-        try
-        {
-            if (edge.KeepsResponse) edge.ResBody = Response(result);
-        }
-        finally
-        {
-            // Last: the trace may be written as soon as it is set.
-            edge.Succeeded = true;
-            edge.End = now;
-        }
+        return new Edge("http", "REDIS", Urls.GetValue(connection, Url)) { Rpc = method, ReqBody = body };
     }
 
     static bool IsLibrary(Type type) => string.Equals(type.Assembly.GetName().Name, Library, StringComparison.Ordinal);
@@ -101,10 +65,12 @@ static class RedisEdge
     static bool IsDefault(object? value) =>
         value is null || value.GetType() is { IsValueType: true } type && (type.IsEnum || IsLibrary(type)) && value.Equals(Activator.CreateInstance(type));
 
-    static string? Response(object? result)
+    public static string? Response(object? result)
     {
         if (result is Undefined or RefStruct) return null;
         if (result is null || IsNull(result)) return "(nil)";
+        // A scan sends its commands while the app goes through what it finds.
+        if (result is IEnumerable and not Array && IsLibrary(result.GetType()) && !IsResult(result.GetType())) return "(read as it is enumerated)";
         if (IsScalar(result)) return Cut(new StringBuilder(Content(result, quoted: false)));
         var text = new StringBuilder();
         Append(text, result);

@@ -14,6 +14,7 @@ sealed class Observers(Config config) : IObserver<DiagnosticListener>
             if (!config.Enabled) return;
             Tracer.Start(config);
             DiagnosticListener.AllListeners.Subscribe(new Observers(config));
+            ActivityObserver.Listen();
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Text.Json.JsonException or InvalidOperationException)
         {

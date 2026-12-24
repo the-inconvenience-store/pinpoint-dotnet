@@ -38,4 +38,38 @@
       ConfigFile="$(PINPOINT_CONFIG)"
       Exclude="$(PinpointExclude)" />
   </Target>
+
+  <!--
+    Libraries that send something through another, such as a cache kept in Redis. Only for what is run,
+    and again only when the set of files it is run with has changed.
+  -->
+  <UsingTask TaskName="Pinpoint.Weaver.WeaveLibrariesTask" AssemblyFile="$(MSBuildThisFileDirectory)Pinpoint.Weaver.dll" />
+
+  <PropertyGroup Condition="'$(PinpointWeave)' == 'true' and ('$(OutputType)' == 'Exe' or '$(OutputType)' == 'WinExe' or '$(IsTestProject)' == 'true')">
+    <_PinpointLibraries>$(MSBuildProjectDirectory)/$(IntermediateOutputPath)pinpoint/libraries/</_PinpointLibraries>
+    <_PinpointLibraries Condition="$([System.IO.Path]::IsPathRooted('$(IntermediateOutputPath)'))">$(IntermediateOutputPath)pinpoint/libraries/</_PinpointLibraries>
+  </PropertyGroup>
+
+  <Target Name="PinpointWeaveLibraries" BeforeTargets="_CopyFilesMarkedCopyLocal" DependsOnTargets="PinpointWriteLibraries" Condition="'$(_PinpointLibraries)' != ''">
+    <ItemGroup>
+      <_PinpointLibrary Include="$(_PinpointLibraries)*.dll" />
+      <_PinpointReplaced Include="@(ReferenceCopyLocalPaths)" Condition="'@(_PinpointLibrary->Count())' != '0' and Exists('$(_PinpointLibraries)%(Filename)%(Extension)')" />
+      <ReferenceCopyLocalPaths Remove="@(_PinpointReplaced)" />
+      <ReferenceCopyLocalPaths Include="@(_PinpointReplaced->'$(_PinpointLibraries)%(Filename)%(Extension)')" />
+    </ItemGroup>
+  </Target>
+
+  <Target Name="PinpointWriteLibraries" Inputs="@(ReferenceCopyLocalPaths);$(MSBuildThisFileDirectory)Pinpoint.Weaver.dll" Outputs="$(_PinpointLibraries)done" Condition="'$(_PinpointLibraries)' != ''">
+    <WeaveLibrariesTask Files="@(ReferenceCopyLocalPaths)" References="@(ReferencePath)" Directory="$(_PinpointLibraries)" />
+    <Touch Files="$(_PinpointLibraries)done" AlwaysCreate="true" />
+  </Target>
+
+  <!-- Publishing makes its own list of files. -->
+  <Target Name="PinpointPublishLibraries" AfterTargets="ComputeResolvedFilesToPublishList" Condition="'$(_PinpointLibraries)' != ''">
+    <ItemGroup>
+      <_PinpointPublished Include="@(ResolvedFileToPublish)" Condition="Exists('$(_PinpointLibraries)%(Filename)%(Extension)')" />
+      <ResolvedFileToPublish Remove="@(_PinpointPublished)" />
+      <ResolvedFileToPublish Include="@(_PinpointPublished->'$(_PinpointLibraries)%(Filename)%(Extension)')" />
+    </ItemGroup>
+  </Target>
 </Project>

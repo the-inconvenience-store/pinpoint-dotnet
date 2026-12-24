@@ -65,9 +65,5 @@ public sealed class RedisTests(WovenFixtures fixtures) : IDisposable
         Assert.Empty(Edges(trace));
     }
 
-    static List<JsonElement> Edges(JsonElement root) => [.. Calls(root).Where(c => c.TryGetProperty("edges", out _)).SelectMany(c => c.GetProperty("edges").EnumerateArray()).OrderBy(e => e.GetProperty("t0").GetDouble())];
-
-    static string? Text(JsonElement edge, string name) => edge.TryGetProperty(name, out var value) ? value.GetString() : null;
-
     public void Dispose() => server.Dispose();
 }

@@ -9,7 +9,7 @@ sealed class HttpClientObserver(bool bodies) : EventObserver
     const string Activity = "System.Net.Http.HttpRequestOut";
     const string Start = $"{Activity}.Start", Stop = $"{Activity}.Stop", Failed = "System.Net.Http.Exception";
 
-    sealed record Sent(Edge Edge, HttpContent? Content, BodyCapture? Capture);
+    sealed record Sent(Edge Edge, HttpContent? Content, BodyCapture? Capture, bool IsPart);
 
     readonly ConditionalWeakTable<HttpRequestMessage, Sent> sent = [];
 
@@ -21,15 +21,19 @@ sealed class HttpClientObserver(bool bodies) : EventObserver
         if (name is Start) OnStart(request);
         else if (sent.TryGetValue(request, out var started))
         {
-            if (name is Failed) started.Edge.Error = Get<Exception>(payload, "Exception")?.Message;
+            if (name is Failed && !started.IsPart) started.Edge.Error = Get<Exception>(payload, "Exception")?.Message;
             else if (name is Stop) OnStop(request, started, Get<HttpResponseMessage>(payload, "Response"));
         }
     }
 
     void OnStart(HttpRequestMessage request)
     {
-        var edge = new Edge("http", request.Method.Method, request.RequestUri?.ToString() ?? "");
-        if (Tracer.Active?.AddEdge(edge) != true) return;
+        // A query to a database that speaks HTTP is recorded as that; the request tells where it went and what it was.
+        var edge = ActivityObserver.Covering(System.Diagnostics.Activity.Current, out var owner);
+        var isPart = edge is not null;
+        if (isPart) ActivityObserver.WentTo(owner!, request.RequestUri?.Authority ?? "");
+        edge ??= new Edge("http", request.Method.Method, request.RequestUri?.ToString() ?? "");
+        if (!isPart && Tracer.Active?.AddEdge(edge) != true) return;
         var content = request.Content;
         BodyCapture? capture = null;
         if (bodies && content is not null)
@@ -37,7 +41,7 @@ sealed class HttpClientObserver(bool bodies) : EventObserver
             capture = new BodyCapture(content.Headers);
             request.Content = new TeeContent(content, capture, static () => { });
         }
-        sent.AddOrUpdate(request, new Sent(edge, content, capture));
+        sent.AddOrUpdate(request, new Sent(edge, content, capture, isPart));
     }
 
     void OnStop(HttpRequestMessage request, Sent started, HttpResponseMessage? response)
@@ -46,7 +50,9 @@ sealed class HttpClientObserver(bool bodies) : EventObserver
         // The app gets its own content back: it may look at it, or send the request again.
         if (started.Capture is not null) request.Content = started.Content;
         var edge = started.Edge;
-        edge.ReqBody = started.Capture?.Text();
+        // The last one counts: a client may ask the server for its version first.
+        edge.ReqBody = started.Capture?.Text() ?? edge.ReqBody;
+        if (started.IsPart) return;
         edge.Rpc = JsonRpc.Method(edge.ReqBody);
         if (response is null)
         {

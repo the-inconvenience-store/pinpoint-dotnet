@@ -13,6 +13,9 @@ sealed class ReferenceResolver : BaseAssemblyResolver
         foreach (var path in references) paths.TryAdd(Path.GetFileNameWithoutExtension(path), path);
     }
 
+    /// <summary>The names of all assemblies there are.</summary>
+    public IReadOnlySet<string> Names => paths.Keys.ToHashSet(StringComparer.Ordinal);
+
     public override AssemblyDefinition Resolve(AssemblyNameReference name)
     {
         if (!loaded.TryGetValue(name.Name, out var assembly))

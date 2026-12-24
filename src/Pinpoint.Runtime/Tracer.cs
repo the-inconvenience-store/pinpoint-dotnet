@@ -174,24 +174,24 @@ public static class Tracer
     /// <summary>The iterator is disposed of, perhaps before its last item.</summary>
     public static void Abandon(object? pass) => Stepped(more: false, pass);
 
-    /// <summary>A StackExchange.Redis method is about to be called. The result stands for the call in the two methods below.</summary>
+    /// <summary>A method that sends something is about to be called. The result stands for the call in the two methods below.</summary>
     public static object? Calling(object? target, string method, object?[] args)
     {
         Edge? edge = null;
-        if (Active is { } recorder && target is not null) Output.Try(() => edge = RedisEdge.Begin(recorder, target, method, args));
+        if (Active is { } recorder && target is not null) Output.Try(() => edge = OutgoingCall.Begin(recorder, target, method, args));
         return edge;
     }
 
     /// <summary>The method returned <paramref name="result"/>, which may be a task still running.</summary>
     public static void Called(object? result, object? call)
     {
-        if (call is Edge edge) Output.Try(() => RedisEdge.End(edge, result));
+        if (call is Edge edge) Output.Try(() => OutgoingCall.End(edge, result));
     }
 
     /// <summary>The method threw. Called from an exception filter, and always declines.</summary>
     public static int CallThrew(object error, object? call)
     {
-        if (call is Edge edge) RedisEdge.Fail(edge, error as Exception);
+        if (call is Edge edge) OutgoingCall.Fail(edge, error as Exception);
         return 0;
     }
 

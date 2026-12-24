@@ -24,6 +24,7 @@ sealed class AssemblyWeaver
 
     readonly ModuleDefinition module;
     readonly SourceScope scope;
+    readonly IReadOnlySet<string> references;
     readonly SiteTable sites;
     readonly RuntimeApi api;
     readonly Names names;
@@ -31,8 +32,9 @@ sealed class AssemblyWeaver
     readonly HashSet<MethodDefinition> entryPoints;
     readonly List<TypeDefinition> types;
 
-    AssemblyWeaver(ModuleDefinition module, SourceScope scope)
+    AssemblyWeaver(ModuleDefinition module, SourceScope scope, IReadOnlySet<string> references)
     {
+        this.references = references;
         this.module = module;
         this.scope = scope;
         types = [.. module.GetAllTypes()];
@@ -59,7 +61,7 @@ sealed class AssemblyWeaver
             if (target.Types.Any(t => string.Equals(t.Name, "<Pinpoint>Sites", StringComparison.Ordinal))) return "already woven";
             if (!target.HasSymbols) return "left alone: it has no portable symbols";
             separate = target.SymbolReader is PortablePdbReader && File.Exists(symbols) && !HasEmbeddedSymbols(target);
-            var weaver = new AssemblyWeaver(target, scope);
+            var weaver = new AssemblyWeaver(target, scope, resolver.Names);
             weaver.WeaveAll();
             if (weaver.sites.Count == 0) return "left alone: none of its code is under the root";
             weaver.sites.Emit(weaver.api);
@@ -91,8 +93,8 @@ sealed class AssemblyWeaver
     {
         // The list is made first: weaving adds fields and types, and an async method is two methods.
         var methods = types.SelectMany(t => t.Methods).Where(m => m.HasBody).ToList();
-        var redis = new RedisCalls(module, api);
-        foreach (var method in methods) redis.Redirect(method);
+        var calls = new OutgoingCalls(module, api, references);
+        if (OutgoingCalls.Concern(references)) foreach (var method in methods) calls.Redirect(method);
         foreach (var method in methods)
         {
             if (!method.HasCustomAttributes && method.DeclaringType.Name.StartsWith('<') && method.Name is "MoveNext") continue;
