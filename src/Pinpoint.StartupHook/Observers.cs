@@ -27,6 +27,7 @@ sealed class Observers(Config config) : IObserver<DiagnosticListener>
         EventObserver? observer = value.Name switch
         {
             "Microsoft.AspNetCore" => new InboundObserver(),
+            "Microsoft.Extensions.Hosting" => new HostObserver(),
             "HttpHandlerDiagnosticListener" => new HttpClientObserver(config.Bodies),
             "SqlClientDiagnosticListener" => new SqlObserver(),
             _ => null,

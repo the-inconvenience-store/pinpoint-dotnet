@@ -10,7 +10,7 @@ namespace Pinpoint.Runtime;
 /// </summary>
 static partial class Secrets
 {
-    const string Masked = "<masked>";
+    public const string Masked = "<masked>";
     const RegexOptions Options = RegexOptions.ExplicitCapture | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant;
     const int TimeoutMs = 2000;
 

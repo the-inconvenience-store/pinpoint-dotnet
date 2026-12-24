@@ -23,4 +23,7 @@ sealed record Site(string File, int Line, string Name)
     public byte[] Json => json ??= [.. new Utf8Text().Append("\"fn\":{\"file\":"u8).Quote(File).Append(",\"line\":"u8).Append(Line).Append(",\"name\":"u8).Quote(Name).Append('}').Written];
 
     byte[]? json;
+
+    /// <summary>A constructor or static constructor. No other name the weaver gives has a space in it, except inside a literal.</summary>
+    public bool IsCreation { get; } = Name.StartsWith("new ", StringComparison.Ordinal) || Name.StartsWith("static ", StringComparison.Ordinal);
 }

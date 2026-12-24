@@ -1,3 +1,4 @@
+using System.Collections;
 using System.Collections.Concurrent;
 using System.ComponentModel;
 using System.Diagnostics.CodeAnalysis;
@@ -37,6 +38,7 @@ public static class Tracer
         lock (StartLock)
         {
             if (Active is not null || !config.Enabled) return;
+            KnownSecrets.Add(Environment.GetEnvironmentVariables().Cast<DictionaryEntry>().Select(v => KeyValuePair.Create((string)v.Key, (string?)v.Value)));
             Active = new Recorder(config, Sites, Stats);
             On = true;
         }

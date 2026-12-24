@@ -17,6 +17,8 @@ sealed partial class Recorder
     /// </summary>
     const int LargeTrace = 20_000;
     const int MaxHoldUpMs = 100;
+    /// <summary>Creating an object that takes this long is worth a trace of its own.</summary>
+    const double CreationMs = 5;
 
     readonly RuleSource rules;
     readonly Queue<Trace> quiet = new();
@@ -270,6 +272,7 @@ sealed partial class Recorder
         try
         {
             built = Build(to, trace);
+            to.Mask(length, KnownSecrets.Values);
         }
         finally
         {
@@ -328,9 +331,17 @@ sealed partial class Recorder
         }
         var tree = new TreeBuilder(named, trace, keepMs, openAll: rule is not null);
         tree.Build(count);
+        if (rule is null && IsOnlyCreation(trace, tree)) return false;
         Json.Record(to, trace, config.App, count, rule is null ? null : Detail(rule, keepMs), tree);
         return true;
     }
+
+    /// <summary>
+    /// Whether all that happened is that an object was created, outside everything else that is
+    /// recorded, and nothing under that is worth keeping. A serializer on a thread of its own does so all day.
+    /// </summary>
+    static bool IsOnlyCreation(Trace trace, TreeBuilder tree) =>
+        trace.Inbound is null && !trace.Startup && !trace.IsTest && tree is { Kept: 1, Root: { Threw: false, Open: false, Edges: null, Dur: < CreationMs } root } && root.Fn.IsCreation;
 
     static string Detail(DetailRule rule, double keepMs)
     {
