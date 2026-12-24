@@ -8,10 +8,16 @@ namespace Pinpoint.Weaver;
 /// The line a method is declared on. Symbols only give the line its code starts on, which in a release
 /// build is the first statement; the declaration is looked for in the source just above that.
 /// </summary>
-sealed class Declarations
+sealed partial class Declarations
 {
     const int MaxDistance = 40;
-    static readonly TimeSpan Timeout = TimeSpan.FromSeconds(1);
+
+    /// <summary>A type or modifier before the name, and no call, assignment or statement keyword.</summary>
+    [GeneratedRegex(@"^\s*(?!return\b|await\b|throw\b|yield\b|else\b|new\b|in\b|case\b)[^=;/""]*[\w>\]?)*&]\s+([\w.<>,\s]+\.)?$", RegexOptions.ExplicitCapture | RegexOptions.CultureInvariant, 1000)]
+    private static partial Regex BeforeName();
+
+    [GeneratedRegex(@"^\s*(<[^()]*>)?\s*\(", RegexOptions.ExplicitCapture | RegexOptions.CultureInvariant, 1000)]
+    private static partial Regex AfterName();
 
     readonly ConcurrentDictionary<string, string[]> files = new(StringComparer.Ordinal);
 
@@ -29,10 +35,15 @@ sealed class Declarations
         if (method.IsGetter || method.IsSetter) return codeLine;
         name = method.IsConstructor ? method.DeclaringType.Name.Split('`')[0] : name[(name.LastIndexOf('.') + 1)..];
         var lines = files.GetOrAdd(source, static path => File.Exists(path) ? File.ReadAllLines(path) : []);
-        // A type or modifier before the name, and no call, assignment or statement keyword.
-        var declaration = new Regex($@"^\s*(?!return\b|await\b|throw\b|yield\b|else\b|new\b|in\b|case\b)[^=;/""]*[\w>\]?)*&]\s+([\w.<>,\s]+\.)?{Regex.Escape(name)}\s*(<[^()]*>)?\s*\(", RegexOptions.ExplicitCapture | RegexOptions.CultureInvariant, Timeout);
         for (var line = Math.Min(codeLine, lines.Length); line > 0 && line > codeLine - MaxDistance; line--)
-            if (declaration.IsMatch(lines[line - 1])) return line;
+            if (Declares(lines[line - 1], name)) return line;
         return codeLine;
+    }
+
+    static bool Declares(ReadOnlySpan<char> line, string name)
+    {
+        for (var from = 0; line[from..].IndexOf(name, StringComparison.Ordinal) is >= 0 and var found; from += found + 1)
+            if (AfterName().IsMatch(line[(from + found + name.Length)..]) && BeforeName().IsMatch(line[..(from + found)])) return true;
+        return false;
     }
 }
